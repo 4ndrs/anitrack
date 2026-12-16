@@ -289,7 +289,14 @@ fn App() -> Element {
                 }
             },
             ondoubleclick: move |_| dioxus::desktop::window().toggle_maximized(),
-            div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" }
+            div { class: "brand",
+                span {
+                    class: "brand-icon",
+                    aria_hidden: "true",
+                    dangerous_inner_html: include_str!("../packaging/icons/anitrack.svg"),
+                }
+                "AniTrack"
+            }
             div { class: "header-right",
                 onmousedown: move |event| event.stop_propagation(),
                 ondoubleclick: move |event| event.stop_propagation(),

@@ -197,9 +197,6 @@
   .grid {
     display: grid;
   }
-  .uppercase {
-    text-transform: uppercase;
-  }
 }
 :root {
   font-family: Inter,system-ui,sans-serif;
@@ -247,13 +244,11 @@ button:disabled {
   gap: 10px;
   letter-spacing: -.7px;
 }
-.brand-icon {
-  background: #3db4f2;
-  color: #0b1622;
-  border-radius: 8px;
-  width: 30px;
-  height: 30px;
-  text-align: center;
+.brand-icon svg {
+  display: block;
+  width: 34px;
+  height: 34px;
+  pointer-events: none;
 }
 .header-right {
   display: flex;
@@ -1012,9 +1007,6 @@ body:has(.catalog[open]) {
   .brand {
     font-size: 0;
     gap: 0;
-  }
-  .brand-icon {
-    font-size: 21px;
   }
   .header-right button {
     padding: 6px;
