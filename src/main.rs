@@ -1,5 +1,6 @@
 mod catalog;
 mod covers;
+mod details;
 mod editor;
 mod storage;
 mod sync;
@@ -180,6 +181,8 @@ fn App() -> Element {
             }
         },
     );
+    let mut viewing = use_signal(|| None::<Rc<Entry>>);
+    let show_details = use_callback(move |entry| viewing.set(Some(entry)));
     let mut editing = use_signal(|| None::<Rc<Entry>>);
     let open_editor = use_callback(move |entry: Rc<Entry>| editing.set(Some(entry)));
     let submit = use_callback(move |edit: storage::Edit| {
@@ -316,6 +319,7 @@ fn App() -> Element {
                 button { class: "window-close", title: "Close", aria_label: "Close", onclick: |_| dioxus::desktop::window().close(), "×" }
             }
         }
+        details::DetailsLayer { viewing }
         if let (Some(entry), Some(user)) = (editing(), owner()) {
             editor::EntryEditor {
                 previous: pending.read().iter().find(|e|e.id==entry.id).cloned(),
@@ -357,7 +361,7 @@ fn App() -> Element {
             nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
             div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
             if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
-                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, open_editor, editor_locked: locked || sending()>0 } } }
+                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, show_details, open_editor, editor_locked: locked || sending()>0 } } }
                 if visible.len() > limit() {
                     button {
                         class: "subtle my-8 mx-auto block",
@@ -377,6 +381,7 @@ fn App() -> Element {
 
 #[component]
 fn AnimeCard(
+    show_details: Callback<Rc<Entry>>,
     open_editor: Callback<Rc<Entry>>,
     editor_locked: bool,
     entry: Rc<Entry>,
@@ -411,13 +416,17 @@ fn AnimeCard(
         .unwrap_or_else(|| "?".into());
     let id = entry.id;
     let selected = entry.clone();
+    let viewed = entry.clone();
     rsx! {
         article { class: "card", tabindex: "0",
             div { class: "poster",
-                if let Some(src) = entry.cover_url.as_deref() {
-                    img { loading: "lazy", src: "{src}", alt: "{entry.title}" }
-                } else {
-                    div { class: "poster-placeholder", "No cover" }
+                button { class: "cover-details", aria_label: "View details for {entry.title}",
+                    aria_haspopup: "dialog", onclick: move |_| show_details.call(viewed.clone()),
+                    if let Some(src) = entry.cover_url.as_deref() {
+                        img { loading: "lazy", src: "{src}", alt: "" }
+                    } else {
+                        span { class: "poster-placeholder", "No cover" }
+                    }
                 }
                 button {class:"pencil",aria_label:"Edit {entry.title}",disabled:editor_locked,onclick:move |_|open_editor.call(selected.clone()),
                     svg {view_box:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor",stroke_width:"2",stroke_linecap:"round",stroke_linejoin:"round",

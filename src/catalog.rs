@@ -15,7 +15,7 @@ pub fn membership(entries: &[Rc<Entry>]) -> Membership {
         .collect()
 }
 
-fn label(status: &str) -> &str {
+pub(super) fn label(status: &str) -> &str {
     TABS.iter()
         .find(|(key, _)| *key == status)
         .map(|(_, name)| *name)
@@ -39,22 +39,22 @@ fn synopsis(text: &str) -> String {
 }
 
 #[derive(Clone, PartialEq)]
-struct Hit {
+pub(super) struct Hit {
     id: i64,
     title: String,
-    alternate: String,
-    meta: String,
+    pub(super) alternate: String,
+    pub(super) meta: String,
     cover: Option<String>,
     genres: String,
-    studio: String,
-    score: String,
-    description: String,
-    status: String,
+    pub(super) studio: String,
+    pub(super) score: String,
+    pub(super) description: String,
+    pub(super) status: String,
     media: Value,
 }
 
 impl Hit {
-    fn new(media: Value) -> Option<Self> {
+    pub(super) fn new(media: Value) -> Option<Self> {
         let id = media["id"].as_i64()?;
         let title = media["title"]["romaji"]
             .as_str()
@@ -288,6 +288,23 @@ pub fn Catalog(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn library_details_support_old_and_refreshed_media() {
+        let mut media = json!({"id":93,"title":{"romaji":"Example","english":"Other title"},
+            "seasonYear":2025,"episodes":12,"format":"TV","averageScore":82});
+        let cached = Hit::new(media.clone()).unwrap();
+        assert_eq!(cached.meta, "TV · 2025 · 12 ep");
+        assert_eq!(cached.alternate, "Other title");
+        assert!(cached.description.is_empty() && cached.studio.is_empty());
+        media["studios"] = json!({"nodes":[{"name":"Studio A"},{"name":"Studio B"}]});
+        media["description"] = json!("An <i>adventure</i>.");
+        media["status"] = json!("FINISHED");
+        let refreshed = Hit::new(media).unwrap();
+        assert_eq!(refreshed.studio, "Studio A, Studio B");
+        assert_eq!(refreshed.status, "Finished");
+        assert_eq!(refreshed.description, "An adventure.");
+    }
 
     #[test]
     fn preview_handles_incomplete_metadata_and_existing_entries() {

@@ -520,8 +520,10 @@ const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
 const DETAILS: &str = r#"query ($ids: [Int]) {
     Page(page: 1, perPage: 50) {
         media(type: ANIME, id_in: $ids) {
-            id title { romaji english } episodes coverImage { large }
-            season seasonYear format averageScore genres
+            id title { romaji english native } episodes coverImage { large }
+            season seasonYear format averageScore genres status
+            startDate { year } description(asHtml: false)
+            studios(isMain: true) { nodes { name } }
         }
     }
 }"#;

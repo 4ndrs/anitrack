@@ -47,6 +47,15 @@ For fresh catalog information on existing titles (such as episode totals,
 scores or artwork), open **Account**, check **Refresh all anime details on next
 sync**, then select **Sync list**. Unchanged cover URLs retain their cached images.
 
+## Anime details
+
+Click a cover in My list to open a scrollable details pane. Click outside
+it, press Escape or select × to return to the same spot in your list.
+The pane reads cached anime information, progress, scores and notes offline.
+For older libraries, enable **Refresh all anime details on next sync** in
+Account and select **Sync list** once to populate available synopses and
+studio information.
+
 ## Episode progress
 
 After upgrading, select **Sync list** once to associate the cached library
