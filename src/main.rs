@@ -73,13 +73,14 @@ fn App() -> Element {
     let mut limit = use_signal(|| BATCH);
     let mut tab = use_signal(|| "CURRENT".to_string());
     let mut search = use_signal(String::new);
-    let mut client_id = use_signal(String::new);
-    let mut token = use_signal(String::new);
+
     let mut message =
         use_signal(|| storage::last_sync().unwrap_or_else(|| "Not synced yet".into()));
     let mut full = use_signal(|| false);
     let mut busy = use_signal(|| false);
-    let mut connect = use_signal(|| !sync::has_token());
+    let mut profile = use_signal(sync::saved_profile);
+    let mut account_open = use_signal(|| profile.peek().is_none());
+    let connecting = use_signal(|| false);
     let selected = tab();
     let query = search().to_lowercase();
     let snapshot = entries.read();
@@ -92,19 +93,14 @@ fn App() -> Element {
         .collect();
     rsx! {
         document::Stylesheet { href: CSS }
-        header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", onclick: move |_| connect.set(!connect()), "Account" } button { class: "primary", disabled: busy(), onclick: move |_| async move {
+        header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" } button { class: "primary", disabled: busy() || connecting() || profile.read().is_none(), onclick: move |_| async move {
             busy.set(true); message.set("Syncing your list…".into());
-            match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
+            match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
             busy.set(false);
         }, if busy() { "Syncing…" } else { "Sync list" } } } }
         main { class: "container",
-            if connect() {
-                section { class: "account", h2 { "Connect AniList" } p { "Create an AniList API application with the PIN redirect URL, then enter its client ID." } a { href: "https://anilist.co/settings/developer", target: "_blank", "Open AniList developer settings ↗" } code { "https://anilist.co/api/v2/oauth/pin" }
-                    div { class: "connect-row", input { placeholder: "AniList client ID", value: "{client_id}", oninput: move |e| client_id.set(e.value()) } button { class: "subtle", onclick: move |_| { let id = client_id(); if !id.chars().all(|c| c.is_ascii_digit()) || id.is_empty() { message.set("Enter a valid numeric client ID".into()); } else if let Err(e) = webbrowser::open(&format!("https://anilist.co/api/v2/oauth/authorize?client_id={id}&response_type=token")) { message.set(format!("Could not open browser: {e}")); } }, "Authorize in browser ↗" } }
-                    div { class: "connect-row", input { r#type: "password", placeholder: "Paste the access token from AniList", value: "{token}", oninput: move |e| token.set(e.value()) } button { class: "primary", disabled: busy(), onclick: move |_| { match sync::save_token(&token()) { Ok(()) => { token.set(String::new()); connect.set(false); message.set("Account connected. Select Sync list to import your anime.".into()); }, Err(e) => message.set(format!("Could not save credentials: {e}")) } }, "Connect" } }
-                    label { input { r#type: "checkbox", checked: full(), disabled: busy(), onchange: move |e| full.set(e.checked()) } " Refresh all anime details on next sync" }
-                    p { class: "hint", "Your token is stored in your system credential store. It is never stored in the database." }
-                }
+            if account_open() {
+                AccountPanel { profile, connecting, busy, full, message }
             }
             div { class: "page-head relative", div { p { class: "eyebrow", "YOUR ANIME" } h1 { "My list" } p { class: "subtitle", "Your anime, all in one place." } } }
             nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
@@ -158,4 +154,105 @@ fn AnimeCard(entry: Rc<Entry>) -> Element {
     rsx! { article { class: "card", tabindex: "0", div { class: "poster", if let Some(src) = entry.cover_url.as_deref() { img { loading: "lazy", src: "{src}", alt: "{entry.title}" } } else { div { class: "poster-placeholder", "No cover" } } span { class: "progress", "{entry.progress} / {total}" } } h2 { "{entry.title}" }
         div { class: "preview", div { class: "preview-top", span { "{season} {year}" } span { class: "score", "{score}" } } p { "{format}  •  {total} episodes" } div { class: "genres", for genre in genres { span { "{genre}" } } } }
     } }
+}
+
+#[component]
+fn AccountPanel(
+    mut profile: Signal<Option<sync::Profile>>,
+    mut connecting: Signal<bool>,
+    busy: Signal<bool>,
+    mut full: Signal<bool>,
+    mut message: Signal<String>,
+) -> Element {
+    let mut switching = use_signal(|| false);
+    let mut error = use_signal(String::new);
+    let mut client_id = use_signal(String::new);
+    let mut token = use_signal(String::new);
+    let locked = busy() || connecting();
+    rsx! {
+        section { class: "account",
+            if let Some(current) = profile() {
+                div { class: "account-summary",
+                    div {
+                        p { class: "eyebrow", "ANILIST" }
+                        h2 {
+                            if let Some(name) = current.name {
+                                "Connected as {name}"
+                            } else if let Some(id) = current.id {
+                                "Connected to AniList · ID {id}"
+                            } else {
+                                "AniList account connected"
+                            }
+                        }
+                    }
+                    if !switching() {
+                        button { class: "subtle", disabled: locked, onclick: move |_| switching.set(true),
+                            "Connect another account"
+                        }
+                    }
+                }
+                if !switching() {
+                    label { class: "refresh-option",
+                        input { r#type: "checkbox", checked: full(), disabled: locked, onchange: move |e| full.set(e.checked()) }
+                        "Refresh all anime details on next sync"
+                    }
+                }
+            }
+            if switching() || profile.read().is_none() {
+                if switching() {
+                    p { "Your current account stays connected until AniList verifies the new token." }
+                } else {
+                    h2 { "Connect AniList" }
+                }
+                p { "Create an AniList API application with the PIN redirect URL, then enter its client ID." }
+                a { href: "https://anilist.co/settings/developer", target: "_blank", "Open AniList developer settings ↗" }
+                code { "https://anilist.co/api/v2/oauth/pin" }
+                div { class: "connect-row",
+                    input { placeholder: "AniList client ID", disabled: locked, value: "{client_id}", oninput: move |e| client_id.set(e.value()) }
+                    button { class: "subtle", disabled: locked, onclick: move |_| {
+                        let id = client_id();
+                        if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+                            error.set("Enter a valid numeric client ID".into());
+                        } else if let Err(e) = webbrowser::open(&format!("https://anilist.co/api/v2/oauth/authorize?client_id={id}&response_type=token")) {
+                            error.set(format!("Could not open browser: {e}"));
+                        } else {
+                            error.set(String::new());
+                        }
+                    }, "Authorize in browser ↗" }
+                }
+                div { class: "connect-row",
+                    input { r#type: "password", placeholder: "Paste the access token from AniList", disabled: locked, value: "{token}", oninput: move |e| token.set(e.value()) }
+                    button { class: "primary", disabled: locked || token.read().trim().is_empty(),
+                        onclick: move |_| async move {
+                            connecting.set(true);
+                            match sync::connect(&token(), |status| error.set(status)).await {
+                                Ok(verified) => {
+                                    profile.set(Some(verified));
+                                    token.set(String::new());
+                                    client_id.set(String::new());
+                                    switching.set(false);
+                                    full.set(false);
+                                    error.set(String::new());
+                                    message.set("Connected. Select Sync list to load this account’s library.".into());
+                                }
+                                Err(e) => error.set(format!("Could not connect: {e}")),
+                            }
+                            connecting.set(false);
+                        },
+                        if connecting() { "Verifying…" } else { "Connect" }
+                    }
+                    if switching() {
+                        button { class: "subtle", disabled: connecting(), onclick: move |_| {
+                            switching.set(false);
+                            token.set(String::new());
+                            client_id.set(String::new());
+                            error.set(String::new());
+                        }, "Cancel" }
+                    }
+                }
+                if !error.read().is_empty() { p { role: "status", "{error}" } }
+                p { class: "hint", "Your token is stored in your system credential store. It is never stored in the database." }
+            }
+        }
+    }
 }

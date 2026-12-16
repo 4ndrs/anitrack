@@ -500,3 +500,28 @@ h1 {
     gap: 20px;
   }
 }
+.account-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.account-summary h2 {
+  margin: 4px 0 0;
+  font-size: 20px;
+}
+.account-summary .eyebrow {
+  margin: 0;
+}
+.refresh-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  cursor: pointer;
+}
+.refresh-option input {
+  accent-color: #3db4f2;
+  margin: 0;
+}

@@ -13,6 +13,12 @@ Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and 
 3. Authorize in your browser and paste the access token displayed by AniList into the app. Do not share the token.
 4. Select Connect, then Sync list.
 
+The Account panel shows the connected username. Older connections show the
+account ID until the next successful sync. To switch, select **Connect another
+account**. Cancel keeps your current connection. Connect replaces the saved
+credentials only after AniList verifies the new token. The previous library
+remains visible until you sync the new account.
+
 The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. Sync is manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
 
 ## Incremental sync

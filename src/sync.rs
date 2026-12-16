@@ -12,6 +12,7 @@ const API: &str = "https://graphql.anilist.co";
 struct Account {
     token: String,
     user_id: Option<i64>,
+    username: Option<String>,
 }
 
 impl Account {
@@ -20,6 +21,7 @@ impl Account {
         serde_json::from_str(&secret).unwrap_or(Self {
             token: secret,
             user_id: None,
+            username: None,
         })
     }
 }
@@ -27,16 +29,70 @@ impl Account {
 fn credentials() -> AppResult<keyring::Entry> {
     Ok(keyring::Entry::new("anitrack", "anilist")?)
 }
-pub fn has_token() -> bool {
-    credentials().and_then(|e| Ok(e.get_password()?)).is_ok()
+
+#[derive(Clone, PartialEq)]
+pub struct Profile {
+    pub name: Option<String>,
+    pub id: Option<i64>,
 }
-pub fn save_token(token: &str) -> AppResult<()> {
+
+pub fn saved_profile() -> Option<Profile> {
+    let account = Account::decode(credentials().ok()?.get_password().ok()?);
+    Some(Profile {
+        name: account.username,
+        id: account.user_id,
+    })
+}
+
+async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
+    let response = api
+        .request("account", json!({"query":"query { Viewer { id name } }"}))
+        .await?;
+    let owner: Owner = serde_json::from_value(response["data"]["Viewer"].clone())?;
+    if owner.id <= 0 || owner.name.trim().is_empty() {
+        return Err("AniList returned incomplete account information".into());
+    }
+    Ok(owner)
+}
+
+pub async fn connect(token: &str, mut report: impl FnMut(String)) -> AppResult<Profile> {
     let token = token.trim();
     if token.is_empty() || token.starts_with('{') {
         return Err("Please paste an access token".into());
     }
-    credentials()?.set_password(token)?;
-    Ok(())
+    let client = Client::builder()
+        .user_agent("anitrack/0.1")
+        .timeout(Duration::from_secs(30))
+        .build()?;
+    let mut api = Api {
+        endpoint: API,
+        client: &client,
+        token,
+        next: Instant::now(),
+        report: &mut report,
+    };
+    verify_and_save(&mut api, |secret| {
+        credentials()?.set_password(secret)?;
+        Ok(())
+    })
+    .await
+}
+
+async fn verify_and_save(
+    api: &mut Api<'_>,
+    save: impl FnOnce(&str) -> AppResult<()>,
+) -> AppResult<Profile> {
+    let owner = viewer(api).await?;
+    let account = Account {
+        token: api.token.into(),
+        user_id: Some(owner.id),
+        username: Some(owner.name),
+    };
+    save(&serde_json::to_string(&account)?)?;
+    Ok(Profile {
+        name: account.username,
+        id: account.user_id,
+    })
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -117,7 +173,8 @@ impl Api<'_> {
 
 pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bool> {
     let key = credentials()?;
-    let account = Account::decode(key.get_password()?);
+    let original = key.get_password()?;
+    let account = Account::decode(original.clone());
     let client = Client::builder().user_agent("anitrack/0.1").build()?;
     let mut api = Api {
         endpoint: API,
@@ -130,25 +187,22 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
         eprintln!("[sync] Using cached AniList user ID");
         id
     } else {
-        let viewer = api
-            .request("account", json!({"query":"query { Viewer { id } }"}))
-            .await?;
-        let id = viewer["data"]["Viewer"]["id"]
-            .as_i64()
-            .ok_or("AniList returned no user ID")?;
-        // Never overwrite a different account connected during the lookup.
-        if key.get_password().ok().as_ref() == Some(&account.token) {
-            let secret = serde_json::to_string(&Account {
-                token: account.token.clone(),
-                user_id: Some(id),
-            })?;
-            if key.set_password(&secret).is_err() {
-                eprintln!("[sync] Could not cache user ID");
-            }
-        }
-        id
+        viewer(&mut api).await?.id
     };
-    let records = fetch_index(&mut api, user_id).await?;
+    let (records, name) = fetch_index(&mut api, user_id).await?;
+    // Backfill older credentials and pick up renames without another API request.
+    if account.username.as_ref() != Some(&name)
+        && key.get_password().ok().as_ref() == Some(&original)
+    {
+        let updated = Account {
+            token: account.token.clone(),
+            user_id: Some(user_id),
+            username: Some(name),
+        };
+        if key.set_password(&serde_json::to_string(&updated)?).is_err() {
+            eprintln!("[sync] Could not update cached profile");
+        }
+    }
     let (mut changes, needed) = plan(records, storage::states()?, full);
     changes.details = fetch_details(&mut api, &needed).await?;
     let count = changes.details.len() + changes.updated.len() + changes.removed.len();
@@ -211,7 +265,7 @@ async fn download_cover(client: &Client, url: &str) -> Option<String> {
 
 const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
     MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500, sort: MEDIA_ID) {
-        user { id }
+        user { id name }
         hasNextChunk
         lists { entries { id mediaId status progress } }
     }
@@ -237,6 +291,7 @@ struct Collection {
 #[derive(serde::Deserialize)]
 struct Owner {
     id: i64,
+    name: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -253,7 +308,7 @@ struct Record {
     progress: i32,
 }
 
-async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<HashMap<i32, Record>> {
+async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<(HashMap<i32, Record>, String)> {
     let mut records = HashMap::new();
     for chunk in 1.. {
         let response = api
@@ -279,7 +334,7 @@ async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<HashMap<i32, 
             }
         }
         if !collection.has_next_chunk {
-            return Ok(records);
+            return Ok((records, collection.user.name));
         }
         if before == records.len() {
             return Err("AniList pagination did not advance".into());
@@ -357,6 +412,66 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn legacy_credentials_keep_the_id_without_a_name() {
+        let old = json!({"user_id":42,"token":""});
+        let account = Account::decode(old.to_string());
+        assert_eq!(account.user_id, Some(42));
+        assert_eq!(account.username, None);
+    }
+
+    #[test]
+    fn only_a_verified_viewer_replaces_saved_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for viewer in [Value::Null, json!({"id":8,"name":"Example"})] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut size = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(len) = line.strip_prefix("content-length: ") {
+                        size = len.parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0; size]).unwrap();
+                let data = json!({"data":{"Viewer":viewer}});
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{data}").unwrap();
+            }
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let mut stored_id = Some(42);
+                for expected in [42, 8] {
+                    let mut api = Api {
+                        endpoint: &endpoint,
+                        client: &client,
+                        token: "",
+                        next: Instant::now(),
+                        report: &mut |_| {},
+                    };
+                    let result = verify_and_save(&mut api, |secret| {
+                        let account = Account::decode(secret.into());
+                        assert_eq!(account.username.as_deref(), Some("Example"));
+                        stored_id = account.user_id;
+                        Ok(())
+                    })
+                    .await;
+                    assert_eq!(result.is_ok(), expected == 8);
+                    assert_eq!(stored_id, Some(expected));
+                }
+            });
+        server.join().unwrap();
+    }
+
+    #[test]
     fn incremental_plan_only_downloads_new_titles() {
         let records: HashMap<_, _> = (1..=3)
             .map(|id| {
@@ -404,8 +519,8 @@ mod tests {
     #[test]
     fn incomplete_chunk_cannot_be_treated_as_an_empty_list() {
         for value in [
-            json!({"user":{"id":1},"lists":[]}),
-            json!({"user":{"id":1},"lists":[{"entries":null}],"hasNextChunk":false}),
+            json!({"user":{"id":1,"name":"Example"},"lists":[]}),
+            json!({"user":{"id":1,"name":"Example"},"lists":[{"entries":null}],"hasNextChunk":false}),
         ] {
             assert!(serde_json::from_value::<Collection>(value).is_err());
         }
@@ -482,6 +597,7 @@ mod tests {
         let cached = Account {
             token: String::new(),
             user_id: Some(42),
+            username: None,
         };
         assert_eq!(
             Account::decode(serde_json::to_string(&cached).unwrap()).user_id,
@@ -519,7 +635,7 @@ mod tests {
                 };
                 let group =
                     json!({"entries":[{"id":page,"mediaId":page,"progress":2,"status":"CURRENT"}]});
-                let data = json!({"data":{"MediaListCollection":{"user":{"id":1},"hasNextChunk":page==1,"lists":[group,group]}}});
+                let data = json!({"data":{"MediaListCollection":{"user":{"id":1,"name":"Example"},"hasNextChunk":page==1,"lists":[group,group]}}});
                 write!(socket,"HTTP/1.1 {status}\r\nConnection: close\r\nRetry-After: 1\r\nX-RateLimit-Limit: 60\r\n\r\n{data}").unwrap();
             }
         });
@@ -537,11 +653,12 @@ mod tests {
                     next: start,
                     report: &mut |_| {},
                 };
-                let entries =
+                let (entries, name) =
                     tokio::time::timeout(Duration::from_secs(8), fetch_index(&mut api, 1))
                         .await
                         .unwrap()
                         .unwrap();
+                assert_eq!(name, "Example");
                 assert_eq!(entries.len(), 2);
                 assert_eq!(entries[&1].id, 1);
                 assert_eq!(entries[&2].id, 2);
