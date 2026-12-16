@@ -396,10 +396,10 @@ h1 {
 }
 .preview {
   display: none;
-  position: absolute;
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
   z-index: 2;
-  top: 3%;
-  left: calc(100% + 12px);
   width: 290px;
   background: #151f2e;
   border-radius: 6px;

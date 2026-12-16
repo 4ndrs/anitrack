@@ -132,6 +132,9 @@ fn use_window_size() {
 
 #[component]
 fn App() -> Element {
+    use_effect(|| {
+        document::eval(include_str!("preview.js"));
+    });
     use_window_size();
     let mut entries = use_signal(load_library);
     dioxus::desktop::use_asset_handler("covers", move |request, responder| {
