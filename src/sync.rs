@@ -1,5 +1,6 @@
 use crate::storage::{self, AppResult, Entry};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{StreamExt, stream};
 use reqwest::{Client, StatusCode, header::HeaderMap};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -166,30 +167,49 @@ pub async fn refresh(mut report: impl FnMut(String)) -> AppResult<()> {
     storage::replace(&all)?;
     eprintln!("[sync] Saved {} titles, fetching missing covers", all.len());
     report(format!("{} titles saved. Fetching covers…", all.len()));
-    for entry in &mut all {
-        if entry.cover_data.is_none() {
-            if let Some(url) = &entry.cover_url {
-                if let Ok(response) = client.get(url).send().await {
-                    if response.status().is_success() {
-                        let mime = response
-                            .headers()
-                            .get(reqwest::header::CONTENT_TYPE)
-                            .and_then(|v| v.to_str().ok())
-                            .unwrap_or("image/jpeg")
-                            .to_string();
-                        if mime.starts_with("image/") {
-                            if let Ok(bytes) = response.bytes().await {
-                                entry.cover_data =
-                                    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if fetch_covers(&client, &mut all).await > 0 {
+        storage::replace(&all)?;
     }
-    storage::replace(&all)?;
     Ok(())
+}
+
+const COVER_CONCURRENCY: usize = 6;
+
+async fn fetch_covers(client: &Client, entries: &mut [Entry]) -> usize {
+    let jobs = entries
+        .iter_mut()
+        .filter(|e| e.cover_data.is_none() && e.cover_url.is_some())
+        .map(|entry| async move {
+            entry.cover_data = download_cover(client, entry.cover_url.as_deref()?).await;
+            entry.cover_data.as_ref().map(|_| ())
+        });
+    stream::iter(jobs)
+        .buffer_unordered(COVER_CONCURRENCY)
+        .filter_map(std::future::ready)
+        .count()
+        .await
+}
+
+async fn download_cover(client: &Client, url: &str) -> Option<String> {
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mime = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_owned();
+    if !mime.starts_with("image/") {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
 async fn fetch_pages(
@@ -248,6 +268,62 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn missing_covers_download_together_and_cached_covers_are_skipped() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut entries: Vec<_> = (0..=COVER_CONCURRENCY)
+            .map(|id| Entry {
+                id: id as i32,
+                status: String::new(),
+                title: String::new(),
+                progress: 0,
+                episodes: None,
+                cover_url: Some(url.clone()),
+                cover_data: None,
+                details: String::new(),
+            })
+            .collect();
+        entries[0].cover_data = Some("cached".into());
+        let server = std::thread::spawn(move || {
+            // Withhold all responses until the whole batch is in flight.
+            let sockets: Vec<_> = listener
+                .incoming()
+                .take(COVER_CONCURRENCY)
+                .map(Result::unwrap)
+                .collect();
+            for mut socket in sockets {
+                for line in BufReader::new(&socket).lines() {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx").unwrap();
+            }
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let count = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    fetch_covers(&client, &mut entries),
+                )
+                .await
+                .unwrap();
+                assert_eq!(count, COVER_CONCURRENCY);
+            });
+        server.join().unwrap();
+        assert_eq!(entries[0].cover_data.as_deref(), Some("cached"));
+        assert!(
+            entries[1..]
+                .iter()
+                .all(|e| e.cover_data.as_deref() == Some("data:image/png;base64,eA=="))
+        );
+    }
 
     #[test]
     fn cooldown_respects_server_and_handles_missing_headers() {

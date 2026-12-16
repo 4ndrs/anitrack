@@ -2,7 +2,18 @@ mod storage;
 mod sync;
 
 use dioxus::prelude::*;
+use std::rc::Rc;
 use storage::Entry;
+
+const BATCH: usize = 48;
+
+fn load_library() -> Vec<Rc<Entry>> {
+    storage::load()
+        .unwrap_or_default()
+        .into_iter()
+        .map(Rc::new)
+        .collect()
+}
 
 const CSS: Asset = asset!("/assets/main.css");
 const TABS: [(&str, &str); 6] = [
@@ -37,7 +48,8 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    let mut entries = use_signal(|| storage::load().unwrap_or_default());
+    let mut entries = use_signal(load_library);
+    let mut limit = use_signal(|| BATCH);
     let mut tab = use_signal(|| "CURRENT".to_string());
     let mut search = use_signal(String::new);
     let mut client_id = use_signal(String::new);
@@ -48,15 +60,18 @@ fn App() -> Element {
     let mut connect = use_signal(|| !sync::has_token());
     let selected = tab();
     let query = search().to_lowercase();
-    let visible: Vec<Entry> = entries()
-        .into_iter()
-        .filter(|e| e.status == selected && e.title.to_lowercase().contains(&query))
+    let library = entries.read();
+    let visible: Vec<_> = library
+        .iter()
+        .filter(|e| {
+            e.status == selected && (query.is_empty() || e.title.to_lowercase().contains(&query))
+        })
         .collect();
     rsx! {
         document::Stylesheet { href: CSS }
         header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", onclick: move |_| connect.set(!connect()), "Account" } button { class: "primary", disabled: busy(), onclick: move |_| async move {
             busy.set(true); message.set("Syncing your list…".into());
-            match sync::refresh(|status| message.set(status)).await { Ok(()) => { entries.set(storage::load().unwrap_or_default()); message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
+            match sync::refresh(|status| message.set(status)).await { Ok(()) => { entries.set(load_library()); message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
             busy.set(false);
         }, if busy() { "Syncing…" } else { "Sync list" } } } }
         main { class: "container",
@@ -68,17 +83,29 @@ fn App() -> Element {
                 }
             }
             div { class: "page-head relative", div { p { class: "eyebrow", "YOUR ANIME" } h1 { "My list" } p { class: "subtitle", "Your anime, all in one place." } } }
-            nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| tab.set(key.to_string()), "{label}" span { class: "count", "{entries().iter().filter(|e| e.status == key).count()}" } } } }
-            div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| search.set(e.value()) } } span { class: "results", "{visible.len()} titles" } }
+            nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
+            div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
             if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
-                div { class: "grid", for entry in visible { AnimeCard { key: "{entry.id}", entry } } }
+                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry) } } }
+                if visible.len() > limit() {
+                    button {
+                        class: "subtle my-8 mx-auto block",
+                        onvisible: move |event| {
+                            if event.is_intersecting().unwrap_or(false) {
+                                limit += BATCH;
+                            }
+                        },
+                        onclick: move |_| limit += BATCH,
+                        "Show more"
+                    }
+                }
             }
         }
     }
 }
 
 #[component]
-fn AnimeCard(entry: Entry) -> Element {
+fn AnimeCard(entry: Rc<Entry>) -> Element {
     let details: serde_json::Value = serde_json::from_str(&entry.details).unwrap_or_default();
     let year = details["seasonYear"]
         .as_i64()
@@ -104,7 +131,7 @@ fn AnimeCard(entry: Entry) -> Element {
         .episodes
         .map(|n| n.to_string())
         .unwrap_or_else(|| "?".into());
-    rsx! { article { class: "card", tabindex: "0", div { class: "poster", if let Some(src) = entry.cover_data { img { src, alt: "{entry.title}" } } else { div { class: "poster-placeholder", "No cover" } } span { class: "progress", "{entry.progress} / {total}" } } h2 { "{entry.title}" }
+    rsx! { article { class: "card", tabindex: "0", div { class: "poster", if let Some(src) = entry.cover_data.as_deref() { img { loading: "lazy", src: "{src}", alt: "{entry.title}" } } else { div { class: "poster-placeholder", "No cover" } } span { class: "progress", "{entry.progress} / {total}" } } h2 { "{entry.title}" }
         div { class: "preview", div { class: "preview-top", span { "{season} {year}" } span { class: "score", "{score}" } } p { "{format}  •  {total} episodes" } div { class: "genres", for genre in genres { span { "{genre}" } } } }
     } }
 }
