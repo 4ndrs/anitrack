@@ -1,0 +1,74 @@
+name: Package AniTrack
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Match release tag to Cargo version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo pkgid --locked | sed 's/.*[#@]//')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - if: runner.os == 'Linux'
+        run: scripts/linux-build-deps.sh
+      - run: scripts/install-dx-ci.sh
+      - name: Build AppImage and check startup
+        if: runner.os == 'Linux'
+        run: |
+          scripts/package-linux.sh
+          xvfb-run -a scripts/smoke-linux.sh target/packages/*.AppImage
+      - name: Build and verify ad-hoc signed DMG
+        if: runner.os == 'macOS'
+        run: scripts/package-macos.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AniTrack-${{ matrix.runner }}
+          path: |
+            target/packages/AniTrack-*.AppImage
+            target/packages/AniTrack-*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: AniTrack-*
+          merge-multiple: true
+          path: packages
+      - name: Publish binaries and checksums
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -f "AniTrack-${GITHUB_REF_NAME#v}-x86_64.AppImage"
+          test -f "AniTrack-${GITHUB_REF_NAME#v}-arm64.dmg"
+          test -f "AniTrack-${GITHUB_REF_NAME#v}-x86_64.dmg"
+          sha256sum AniTrack-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes --title "AniTrack ${GITHUB_REF_NAME#v}" \
+            AniTrack-* SHA256SUMS

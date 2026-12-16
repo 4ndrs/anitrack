@@ -1,0 +1,15 @@
+[application]
+name = "AniTrack"
+
+[bundle]
+identifier = "dev.4ndrs.anitrack"
+publisher = "4ndrs"
+category = "Entertainment"
+short_description = "Track your AniList anime library offline"
+icon = ["packaging/icons/anitrack.png"]
+
+[bundle.deb]
+desktop_template = "packaging/linux/anitrack.desktop"
+
+[bundle.macos]
+bundle_name = "AniTrack"

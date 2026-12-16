@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=AniTrack
+Comment=Track your AniList anime library offline
+Exec=anitrack
+Icon=anitrack
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=Anime;AniList;

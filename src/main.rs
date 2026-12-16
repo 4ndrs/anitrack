@@ -46,7 +46,8 @@ fn load_library() -> Library {
     Library { entries, covers }
 }
 
-const CSS: Asset = asset!("/assets/main.css");
+// Embed the generated stylesheet so a source install needs only the executable.
+const CSS: &str = include_str!("../assets/main.css");
 const TABS: [(&str, &str); 6] = [
     ("CURRENT", "Watching"),
     ("COMPLETED", "Completed"),
@@ -275,7 +276,7 @@ fn App() -> Element {
         })
         .collect();
     rsx! {
-        document::Stylesheet { href: CSS }
+        document::Style { "{CSS}" }
         header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" } button { class: "primary", disabled: busy() || connecting() || sending()>0 || profile.read().is_none(), onclick: move |_| async move {
             busy.set(true); message.set("Syncing your list…".into());
             match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }

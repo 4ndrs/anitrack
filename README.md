@@ -2,6 +2,8 @@
 
 A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. List edits are sent to AniList.
 
+See [Install and release AniTrack](docs/releases.md) for Linux AppImage, macOS DMG, Gentoo source builds and GitHub Actions.
+
 ## Run
 
 Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and `dx serve --desktop`. Re-run `npm run css` after changing Tailwind classes or styles. Linux also needs the system libraries listed in the Dioxus desktop documentation, including WebKitGTK and GTK development packages, plus a running Secret Service provider for storing the access token.
@@ -71,3 +73,27 @@ remain queued for **Sync list**, alongside any pending episode change.
 
 **Delete** requires confirmation and an online connection. It removes the
 entry from AniList and then clears its local data and pending edits.
+
+## Personal data and backups
+
+Development and installed builds use the same SQLite file by default.
+
+- Linux uses `$XDG_DATA_HOME/anitrack/anitrack.sqlite3`, normally
+  `~/.local/share/anitrack/anitrack.sqlite3`.
+- macOS uses `~/Library/Application Support/anitrack/anitrack.sqlite3`.
+
+Close all copies of AniTrack before backing up this file or switching builds.
+It contains the list, synced cover images, notes, pending edits, account ID,
+sync state and window settings. Treat it as private. AniTrack does not encrypt
+the database. A fresh sync cannot recover unsent edits.
+
+WebKitGTK also maintains browser data and caches under the Linux data and
+cache roots. Development builds may leave directories named
+`anitrack-<hash>` under `~/.local/share` and `~/.cache`. Keep the main
+`anitrack` data directory intact. The synced covers live in SQLite.
+
+The Secret Service or Keychain entry (service `anitrack`, account `anilist`)
+holds the token and cached AniList identity. Restoring SQLite alone on a
+new machine requires reconnecting. The bundle ID `dev.4ndrs.anitrack` is
+independent of these paths and the numeric AniList OAuth client ID you enter
+during authorization.

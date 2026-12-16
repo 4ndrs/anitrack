@@ -1,3 +1,5 @@
 /target
 
 /node_modules
+
+/packaging/gentoo/metadata/md5-cache/
