@@ -31,6 +31,31 @@ fn connection() -> AppResult<SqliteConnection> {
 pub fn load() -> AppResult<Vec<Entry>> {
     Ok(diesel::sql_query("SELECT * FROM entries ORDER BY title COLLATE NOCASE").load(&mut connection()?)?)
 }
+pub fn window_size() -> Option<(u32, u32)> {
+    read_window_size(&mut connection().ok()?)
+}
+
+fn read_window_size(conn: &mut SqliteConnection) -> Option<(u32, u32)> {
+    let row = diesel::sql_query("SELECT value FROM settings WHERE key = 'window_size'")
+        .get_result::<Setting>(conn)
+        .ok()?;
+    let (width, height) = serde_json::from_str(&row.value).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+pub fn save_window_size(size: (u32, u32)) {
+    if let Err(error) = connection().and_then(|mut conn| write_window_size(&mut conn, size)) {
+        eprintln!("Could not save window size: {error}");
+    }
+}
+
+fn write_window_size(conn: &mut SqliteConnection, size: (u32, u32)) -> AppResult<()> {
+    diesel::sql_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('window_size', ?)")
+        .bind::<Text, _>(serde_json::to_string(&size)?)
+        .execute(conn)?;
+    Ok(())
+}
+
 pub fn last_sync() -> Option<String> {
     diesel::sql_query("SELECT value FROM settings WHERE key = 'last_sync'").get_result::<Setting>(&mut connection().ok()?).ok().map(|s| s.value)
 }
@@ -285,6 +310,22 @@ pub fn forget(user: i64, id: i32) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_size_restores_latest_dimensions_and_ignores_invalid_settings() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        assert_eq!(read_window_size(conn), None);
+        write_window_size(conn, (800, 600)).unwrap();
+        write_window_size(conn, (1280, 720)).unwrap();
+        assert_eq!(read_window_size(conn), Some((1280, 720)));
+        write_window_size(conn, (0, 0)).unwrap();
+        assert_eq!(read_window_size(conn), None);
+        diesel::sql_query("UPDATE settings SET value = 'invalid' WHERE key = 'window_size'")
+            .execute(conn)
+            .unwrap();
+        assert_eq!(read_window_size(conn), None);
+    }
 
     #[test]
     fn personal_fields_and_pending_notes_survive_progress_acknowledgement() {

@@ -55,6 +55,12 @@ const TABS: [(&str, &str); 6] = [
 
 fn main() {
     let window = dioxus::desktop::WindowBuilder::new().with_title("AniTrack");
+    let window = match storage::window_size() {
+        Some((width, height)) => {
+            window.with_inner_size(dioxus::desktop::LogicalSize::new(width, height))
+        }
+        None => window,
+    };
     let config = dioxus::desktop::Config::new().with_window(window);
 
     // Explicitly register as a normal macOS application, including a Dock icon.
@@ -74,8 +80,55 @@ fn main() {
         .launch(App);
 }
 
+fn use_window_size() {
+    use dioxus::desktop::{self, WindowEvent, tao::event::Event};
+
+    let window = desktop::use_window();
+    let mut pending: Option<(dioxus::dioxus_core::Task, (u32, u32))> = None;
+    desktop::use_wry_event_handler(move |event, _| {
+        let Event::WindowEvent {
+            window_id, event, ..
+        } = event
+        else {
+            return;
+        };
+        if *window_id != window.id() {
+            return;
+        }
+        match event {
+            WindowEvent::Resized(size) => {
+                if window.is_minimized() || window.is_maximized() || window.fullscreen().is_some() {
+                    return;
+                }
+                let size = size.to_logical::<u32>(window.scale_factor());
+                let dimensions = (size.width, size.height);
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
+                // Avoid a database write while the user drags a window edge.
+                if let Some((task, _)) = pending.take() {
+                    task.cancel();
+                }
+                let task = spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    storage::save_window_size(dimensions);
+                });
+                pending = Some((task, dimensions));
+            }
+            WindowEvent::CloseRequested => {
+                if let Some((task, dimensions)) = pending.take() {
+                    task.cancel();
+                    storage::save_window_size(dimensions);
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 #[component]
 fn App() -> Element {
+    use_window_size();
     let mut entries = use_signal(load_library);
     dioxus::desktop::use_asset_handler("covers", move |request, responder| {
         let data = entries.peek().covers.get(request.uri().path());
