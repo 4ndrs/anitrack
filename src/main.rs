@@ -56,14 +56,14 @@ fn App() -> Element {
         document::Stylesheet { href: CSS }
         header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", onclick: move |_| connect.set(!connect()), "Account" } button { class: "primary", disabled: busy(), onclick: move |_| async move {
             busy.set(true); message.set("Syncing your list…".into());
-            match sync::refresh().await { Ok(()) => { entries.set(storage::load().unwrap_or_default()); message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
+            match sync::refresh(|status| message.set(status)).await { Ok(()) => { entries.set(storage::load().unwrap_or_default()); message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
             busy.set(false);
         }, if busy() { "Syncing…" } else { "Sync list" } } } }
         main { class: "container",
             if connect() {
                 section { class: "account", h2 { "Connect AniList" } p { "Create an AniList API application with the PIN redirect URL, then enter its client ID." } a { href: "https://anilist.co/settings/developer", target: "_blank", "Open AniList developer settings ↗" } code { "https://anilist.co/api/v2/oauth/pin" }
                     div { class: "connect-row", input { placeholder: "AniList client ID", value: "{client_id}", oninput: move |e| client_id.set(e.value()) } button { class: "subtle", onclick: move |_| { let id = client_id(); if !id.chars().all(|c| c.is_ascii_digit()) || id.is_empty() { message.set("Enter a valid numeric client ID".into()); } else if let Err(e) = webbrowser::open(&format!("https://anilist.co/api/v2/oauth/authorize?client_id={id}&response_type=token")) { message.set(format!("Could not open browser: {e}")); } }, "Authorize in browser ↗" } }
-                    div { class: "connect-row", input { r#type: "password", placeholder: "Paste the access token from AniList", value: "{token}", oninput: move |e| token.set(e.value()) } button { class: "primary", onclick: move |_| { match sync::save_token(&token()) { Ok(()) => { token.set(String::new()); connect.set(false); message.set("Account connected. Select Sync list to import your anime.".into()); }, Err(e) => message.set(format!("Could not save credentials: {e}")) } }, "Connect" } }
+                    div { class: "connect-row", input { r#type: "password", placeholder: "Paste the access token from AniList", value: "{token}", oninput: move |e| token.set(e.value()) } button { class: "primary", disabled: busy(), onclick: move |_| { match sync::save_token(&token()) { Ok(()) => { token.set(String::new()); connect.set(false); message.set("Account connected. Select Sync list to import your anime.".into()); }, Err(e) => message.set(format!("Could not save credentials: {e}")) } }, "Connect" } }
                     p { class: "hint", "Your token is stored in your system credential store. It is never stored in the database." }
                 }
             }

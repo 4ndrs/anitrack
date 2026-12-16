@@ -1,0 +1,38 @@
+# Working on AniTrack
+
+AniTrack is a Rust desktop app for Linux and macOS. It imports a user's
+AniList library and keeps the last synced list and covers available offline.
+
+## Where to work
+
+- `src/main.rs` contains the Dioxus UI, search, and status tabs.
+- `src/sync.rs` handles credentials, AniList GraphQL requests, and cover downloads.
+- `src/storage.rs` handles SQLite through Diesel. Add schema changes as new
+  migrations under `migrations/` so existing installations can upgrade.
+- Edit `styles.css` and Tailwind classes in Rust. Regenerate `assets/main.css`
+  with `npm run css` and include the generated changes in the same patch.
+
+## Keep these behaviors intact
+
+- Sync is manual and read-only on AniList unless the task explicitly changes it.
+- Keep the cached list usable when offline or when a list request fails.
+  Fetch all pages successfully before replacing the list.
+- Store tokens only in the OS credential store. Keep them out of logs,
+  error messages, fixtures, and commits.
+
+## Make changes easy to review
+
+- Keep changes focused. Avoid unrelated formatting and refactors.
+- For behavior changes, add a focused regression test where practical.
+  Use fixtures and isolated databases so tests can run without an AniList
+  account or access to the user's library.
+- Explain important trade-offs in plain language. Summarize what changed,
+  which checks ran, and anything that still needs verification.
+
+## Verify your work
+
+- For Rust changes, run `cargo check` and `cargo test`. Use `cargo fmt --check`
+  to spot formatting issues and distinguish existing differences from new ones.
+- For UI changes, run `npm ci` if dependencies are missing, then `npm run css`
+  and `dx serve --desktop`. Check the affected interaction when a desktop
+  session is available. See `README.md` for platform setup.
