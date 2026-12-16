@@ -14,3 +14,14 @@ Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and 
 4. Select Connect, then Sync list.
 
 The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. Sync is manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
+
+## Incremental sync
+
+**Sync list** compares a compact snapshot of AniList entry IDs, statuses and
+episode counts with SQLite. It loads catalog details for new titles in batches
+of 50 and retries missing covers. Custom-list duplicates count once. Removals
+are applied only after every chunk and required details request succeeds.
+
+For fresh catalog information on existing titles (such as episode totals,
+scores or artwork), open **Account**, check **Refresh all anime details on next
+sync**, then select **Sync list**. Unchanged cover URLs retain their cached images.

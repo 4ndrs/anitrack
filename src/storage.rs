@@ -34,17 +34,141 @@ pub fn load() -> AppResult<Vec<Entry>> {
 pub fn last_sync() -> Option<String> {
     diesel::sql_query("SELECT value FROM settings WHERE key = 'last_sync'").get_result::<Setting>(&mut connection().ok()?).ok().map(|s| s.value)
 }
-pub fn replace(entries: &[Entry]) -> AppResult<()> {
-    let conn = &mut connection()?;
+#[derive(QueryableByName, PartialEq, Debug)]
+pub struct State {
+    #[diesel(sql_type = Integer)]
+    pub id: i32,
+    #[diesel(sql_type = Text)]
+    pub status: String,
+    #[diesel(sql_type = Integer)]
+    pub progress: i32,
+}
+
+pub fn states() -> AppResult<Vec<State>> {
+    Ok(diesel::sql_query("SELECT id, status, progress FROM entries").load(&mut connection()?)?)
+}
+
+#[derive(Default)]
+pub struct Changes {
+    pub details: Vec<Entry>,
+    pub updated: Vec<State>,
+    pub removed: Vec<i32>,
+}
+
+pub fn apply(changes: &Changes) -> AppResult<()> {
+    apply_to(&mut connection()?, changes)
+}
+
+fn apply_to(conn: &mut SqliteConnection, changes: &Changes) -> AppResult<()> {
     conn.transaction::<_, diesel::result::Error, _>(|conn| {
-        diesel::sql_query("DELETE FROM entries").execute(conn)?;
-        for e in entries {
-            diesel::sql_query("INSERT INTO entries (id, status, title, progress, episodes, cover_url, cover_data, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind::<Integer,_>(e.id).bind::<Text,_>(&e.status).bind::<Text,_>(&e.title).bind::<Integer,_>(e.progress)
-                .bind::<Nullable<Integer>,_>(e.episodes).bind::<Nullable<Text>,_>(&e.cover_url).bind::<Nullable<Text>,_>(&e.cover_data).bind::<Text,_>(&e.details).execute(conn)?;
+        for id in &changes.removed {
+            diesel::sql_query("DELETE FROM entries WHERE id = ?")
+                .bind::<Integer, _>(*id)
+                .execute(conn)?;
+        }
+        for state in &changes.updated {
+            diesel::sql_query("UPDATE entries SET status = ?, progress = ? WHERE id = ?")
+                .bind::<Text, _>(&state.status)
+                .bind::<Integer, _>(state.progress)
+                .bind::<Integer, _>(state.id)
+                .execute(conn)?;
+        }
+        for e in &changes.details {
+            diesel::sql_query("INSERT INTO entries (id, status, title, progress, episodes, cover_url, details)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status, title = excluded.title, progress = excluded.progress,
+                episodes = excluded.episodes, details = excluded.details, cover_url = excluded.cover_url,
+                cover_data = CASE WHEN entries.cover_url IS excluded.cover_url THEN entries.cover_data END")
+                .bind::<Integer, _>(e.id)
+                .bind::<Text, _>(&e.status)
+                .bind::<Text, _>(&e.title)
+                .bind::<Integer, _>(e.progress)
+                .bind::<Nullable<Integer>, _>(e.episodes)
+                .bind::<Nullable<Text>, _>(&e.cover_url)
+                .bind::<Text, _>(&e.details)
+                .execute(conn)?;
         }
         diesel::sql_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_sync', 'Last synced ' || datetime('now') || ' UTC')").execute(conn)?;
         Ok(())
     })?;
     Ok(())
+}
+
+pub fn missing_covers() -> AppResult<Vec<Entry>> {
+    Ok(diesel::sql_query(
+        "SELECT * FROM entries WHERE cover_url IS NOT NULL AND cover_data IS NULL",
+    )
+    .load(&mut connection()?)?)
+}
+
+pub fn save_covers(entries: &[Entry]) -> AppResult<()> {
+    connection()?.transaction::<_, diesel::result::Error, _>(|conn| {
+        for entry in entries {
+            if let Some(data) = &entry.cover_data {
+                diesel::sql_query(
+                    "UPDATE entries SET cover_data = ? WHERE id = ? AND cover_url = ?",
+                )
+                .bind::<Text, _>(data)
+                .bind::<Integer, _>(entry.id)
+                .bind::<Nullable<Text>, _>(&entry.cover_url)
+                .execute(conn)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_is_atomic_and_preserves_unchanged_covers() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        diesel::sql_query(
+            "INSERT INTO entries VALUES
+            (1,'CURRENT','A',1,12,'a','cached','{}'),
+            (2,'CURRENT','B',1,12,'b','cached','{}')",
+        )
+        .execute(conn)
+        .unwrap();
+        let mut changes = Changes {
+            removed: vec![2],
+            updated: vec![State {
+                id: 1,
+                progress: 12,
+                status: "COMPLETED".into(),
+            }],
+            ..Default::default()
+        };
+        diesel::sql_query(
+            "CREATE TRIGGER fail BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'fail'); END",
+        )
+        .execute(conn)
+        .unwrap();
+        assert!(apply_to(conn, &changes).is_err());
+        let load = |conn: &mut SqliteConnection| {
+            diesel::sql_query("SELECT * FROM entries")
+                .load::<Entry>(conn)
+                .unwrap()
+        };
+        assert_eq!(load(conn).len(), 2);
+        diesel::sql_query("DROP TRIGGER fail")
+            .execute(conn)
+            .unwrap();
+        apply_to(conn, &changes).unwrap();
+        let rows = load(conn);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].progress, 12);
+        assert_eq!(rows[0].cover_data.as_deref(), Some("cached"));
+        changes.details = rows;
+        changes.details[0].cover_data = None;
+        apply_to(conn, &changes).unwrap();
+        assert_eq!(load(conn)[0].cover_data.as_deref(), Some("cached"));
+        changes.details[0].cover_url = Some("new".into());
+        apply_to(conn, &changes).unwrap();
+        assert!(load(conn)[0].cover_data.is_none());
+    }
 }

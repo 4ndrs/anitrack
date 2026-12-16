@@ -8,19 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::{Instant, sleep_until};
 
 const API: &str = "https://graphql.anilist.co";
-const LIST: &str = r#"query ($page: Int!, $userId: Int!) {
-    Page(page: $page, perPage: 50) {
-        pageInfo { hasNextPage }
-        mediaList(userId: $userId, type: ANIME) {
-            id status progress
-            media {
-                id title { romaji english } episodes coverImage { large }
-                season seasonYear format averageScore genres
-            }
-        }
-    }
-}"#;
-
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Account {
     token: String,
@@ -128,7 +115,7 @@ impl Api<'_> {
     }
 }
 
-pub async fn refresh(mut report: impl FnMut(String)) -> AppResult<()> {
+pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bool> {
     let key = credentials()?;
     let account = Account::decode(key.get_password()?);
     let client = Client::builder().user_agent("anitrack/0.1").build()?;
@@ -161,16 +148,26 @@ pub async fn refresh(mut report: impl FnMut(String)) -> AppResult<()> {
         }
         id
     };
-    let old: HashMap<i32, Entry> = storage::load()?.into_iter().map(|e| (e.id, e)).collect();
-    let mut all = fetch_pages(&mut api, user_id, &old).await?;
-    // Commit list data before downloading covers, so a large library is usable promptly.
-    storage::replace(&all)?;
-    eprintln!("[sync] Saved {} titles, fetching missing covers", all.len());
-    report(format!("{} titles saved. Fetching covers…", all.len()));
-    if fetch_covers(&client, &mut all).await > 0 {
-        storage::replace(&all)?;
+    let records = fetch_index(&mut api, user_id).await?;
+    let (mut changes, needed) = plan(records, storage::states()?, full);
+    changes.details = fetch_details(&mut api, &needed).await?;
+    let count = changes.details.len() + changes.updated.len() + changes.removed.len();
+    eprintln!(
+        "[sync] {} details fetched, {} updated, {} removed",
+        changes.details.len(),
+        changes.updated.len(),
+        changes.removed.len()
+    );
+    storage::apply(&changes)?;
+    let mut missing = storage::missing_covers()?;
+    if !missing.is_empty() {
+        report(format!("Fetching {} missing covers…", missing.len()));
+        if fetch_covers(&client, &mut missing).await > 0 {
+            storage::save_covers(&missing)?;
+            return Ok(true);
+        }
     }
-    Ok(())
+    Ok(count > 0)
 }
 
 const COVER_CONCURRENCY: usize = 6;
@@ -212,55 +209,145 @@ async fn download_cover(client: &Client, url: &str) -> Option<String> {
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
-async fn fetch_pages(
-    api: &mut Api<'_>,
-    user_id: i64,
-    old: &HashMap<i32, Entry>,
-) -> AppResult<Vec<Entry>> {
-    let mut all = Vec::new();
-    let mut page = 1;
-    loop {
-        let response = api
-            .request(
-                &format!("page {page} ({} titles loaded)", all.len()),
-                json!({"query":LIST,"variables":{"page":page,"userId":user_id}}),
-            )
-            .await?;
-        let data = &response["data"]["Page"];
-        let list = data["mediaList"]
-            .as_array()
-            .ok_or("AniList returned an incomplete list")?;
-        for item in list {
-            let media = &item["media"];
-            let id = item["id"].as_i64().ok_or("Missing list entry ID")? as i32;
-            let title = media["title"]["romaji"]
-                .as_str()
-                .or_else(|| media["title"]["english"].as_str())
-                .unwrap_or("Untitled")
-                .to_string();
-            let cover_url = media["coverImage"]["large"].as_str().map(str::to_string);
-            let cover_data = old
-                .get(&id)
-                .filter(|e| e.cover_url == cover_url)
-                .and_then(|e| e.cover_data.clone());
-            all.push(Entry {
-                id,
-                status: item["status"].as_str().ok_or("Missing status")?.into(),
-                title,
-                progress: item["progress"].as_i64().unwrap_or(0) as i32,
-                episodes: media["episodes"].as_i64().map(|v| v as i32),
-                cover_url,
-                cover_data,
-                details: media.to_string(),
-            });
-        }
-        match data["pageInfo"]["hasNextPage"].as_bool() {
-            Some(true) => page += 1,
-            Some(false) => break,
-            None => return Err("AniList returned incomplete pagination".into()),
+const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
+    MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500, sort: MEDIA_ID) {
+        user { id }
+        hasNextChunk
+        lists { entries { id mediaId status progress } }
+    }
+}"#;
+
+const DETAILS: &str = r#"query ($ids: [Int]) {
+    Page(page: 1, perPage: 50) {
+        media(type: ANIME, id_in: $ids) {
+            id title { romaji english } episodes coverImage { large }
+            season seasonYear format averageScore genres
         }
     }
-    Ok(all)
+}"#;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Collection {
+    user: Owner,
+    has_next_chunk: bool,
+    lists: Vec<Group>,
+}
+
+#[derive(serde::Deserialize)]
+struct Owner {
+    id: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct Group {
+    entries: Vec<Record>,
+}
+
+#[derive(serde::Deserialize, PartialEq, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Record {
+    id: i32,
+    media_id: i32,
+    status: String,
+    progress: i32,
+}
+
+async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<HashMap<i32, Record>> {
+    let mut records = HashMap::new();
+    for chunk in 1.. {
+        let response = api
+            .request(
+                &format!("list chunk {chunk} ({} titles checked)", records.len()),
+                json!({"query":INDEX,"variables":{"chunk":chunk,"userId":user_id}}),
+            )
+            .await?;
+        let collection: Collection =
+            serde_json::from_value(response["data"]["MediaListCollection"].clone())?;
+        if collection.user.id != user_id {
+            return Err("Unexpected AniList account".into());
+        }
+        let before = records.len();
+        for record in collection.lists.into_iter().flat_map(|group| group.entries) {
+            // Custom lists can repeat an entry already present in a status list.
+            if let Some(previous) = records.get(&record.id) {
+                if previous != &record {
+                    return Err("List changed during sync. Please retry.".into());
+                }
+            } else {
+                records.insert(record.id, record);
+            }
+        }
+        if !collection.has_next_chunk {
+            return Ok(records);
+        }
+        if before == records.len() {
+            return Err("AniList pagination did not advance".into());
+        }
+    }
+    unreachable!()
+}
+
+fn plan(
+    mut records: HashMap<i32, Record>,
+    local: Vec<storage::State>,
+    full: bool,
+) -> (storage::Changes, Vec<Record>) {
+    let mut changes = storage::Changes::default();
+    for state in local {
+        if !records.contains_key(&state.id) {
+            changes.removed.push(state.id);
+        } else if !full {
+            if let Some(record) = records.remove(&state.id)
+                && (state.status != record.status || state.progress != record.progress)
+            {
+                changes.updated.push(storage::State {
+                    id: record.id,
+                    status: record.status,
+                    progress: record.progress,
+                });
+            }
+        }
+    }
+    (changes, records.into_values().collect())
+}
+
+async fn fetch_details(api: &mut Api<'_>, needed: &[Record]) -> AppResult<Vec<Entry>> {
+    let mut updates = Vec::new();
+    for batch in needed.chunks(50) {
+        let ids: Vec<_> = batch.iter().map(|r| r.media_id).collect();
+        let response = api
+            .request(
+                &format!("details for {} titles", ids.len()),
+                json!({"query":DETAILS,"variables":{"ids":ids}}),
+            )
+            .await?;
+        let media = response["data"]["Page"]["media"]
+            .as_array()
+            .ok_or("Missing anime details")?;
+        for record in batch {
+            let item = media
+                .iter()
+                .find(|m| m["id"] == record.media_id)
+                .ok_or("Incomplete anime details")?;
+            let title = item["title"]["romaji"]
+                .as_str()
+                .or_else(|| item["title"]["english"].as_str())
+                .ok_or("Missing anime title")?;
+            let cover_url = item["coverImage"]["large"].as_str().map(str::to_string);
+            updates.push(Entry {
+                id: record.id,
+                status: record.status.clone(),
+                progress: record.progress,
+                title: title.into(),
+                episodes: item["episodes"].as_i64().map(|n| n as i32),
+                cover_url,
+                cover_data: None,
+                details: item.to_string(),
+            });
+        }
+    }
+    Ok(updates)
 }
 
 #[cfg(test)]
@@ -268,6 +355,61 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn incremental_plan_only_downloads_new_titles() {
+        let records: HashMap<_, _> = (1..=3)
+            .map(|id| {
+                (
+                    id,
+                    Record {
+                        id,
+                        media_id: id + 10,
+                        status: "CURRENT".into(),
+                        progress: 3,
+                    },
+                )
+            })
+            .collect();
+        let local = || {
+            vec![
+                storage::State {
+                    id: 1,
+                    status: "CURRENT".into(),
+                    progress: 3,
+                },
+                storage::State {
+                    id: 2,
+                    status: "PAUSED".into(),
+                    progress: 1,
+                },
+                storage::State {
+                    id: 4,
+                    status: "PLANNING".into(),
+                    progress: 0,
+                },
+            ]
+        };
+        let (delta, needed) = plan(records.clone(), local(), false);
+        assert_eq!(delta.removed, [4]);
+        assert_eq!(delta.updated.len(), 1);
+        assert_eq!(delta.updated[0].id, 2);
+        assert_eq!(delta.updated[0].progress, 3);
+        assert_eq!(needed, [records[&3].clone()]);
+        let (delta, needed) = plan(records, local(), true);
+        assert_eq!(delta.removed, [4]);
+        assert_eq!(needed.len(), 3);
+    }
+
+    #[test]
+    fn incomplete_chunk_cannot_be_treated_as_an_empty_list() {
+        for value in [
+            json!({"user":{"id":1},"lists":[]}),
+            json!({"user":{"id":1},"lists":[{"entries":null}],"hasNextChunk":false}),
+        ] {
+            assert!(serde_json::from_value::<Collection>(value).is_err());
+        }
+    }
 
     #[test]
     fn missing_covers_download_together_and_cached_covers_are_skipped() {
@@ -369,13 +511,15 @@ mod tests {
                 let mut body = vec![0; size];
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(request["variables"]["page"], page);
+                assert_eq!(request["variables"]["chunk"], page);
                 let status = if limited {
                     "429 Too Many Requests"
                 } else {
                     "200 OK"
                 };
-                let data = json!({"data":{"Page":{"pageInfo":{"hasNextPage":page==1},"mediaList":[{"id":page,"status":"CURRENT"}]}}});
+                let group =
+                    json!({"entries":[{"id":page,"mediaId":page,"progress":2,"status":"CURRENT"}]});
+                let data = json!({"data":{"MediaListCollection":{"user":{"id":1},"hasNextChunk":page==1,"lists":[group,group]}}});
                 write!(socket,"HTTP/1.1 {status}\r\nConnection: close\r\nRetry-After: 1\r\nX-RateLimit-Limit: 60\r\n\r\n{data}").unwrap();
             }
         });
@@ -393,14 +537,14 @@ mod tests {
                     next: start,
                     report: &mut |_| {},
                 };
-                let entries = tokio::time::timeout(
-                    Duration::from_secs(8),
-                    fetch_pages(&mut api, 1, &HashMap::new()),
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                assert_eq!(entries.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 2]);
+                let entries =
+                    tokio::time::timeout(Duration::from_secs(8), fetch_index(&mut api, 1))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[&1].id, 1);
+                assert_eq!(entries[&2].id, 2);
                 assert!(start.elapsed() >= Duration::from_secs(2));
             });
         server.join().unwrap();
