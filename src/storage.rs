@@ -81,6 +81,48 @@ pub struct Changes {
     pub removed: Vec<i32>,
 }
 
+fn put_entry(conn: &mut SqliteConnection, e: &Entry) -> diesel::QueryResult<()> {
+    diesel::sql_query("INSERT INTO entries (id, status, title, progress, episodes, cover_url, details)
+                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status, title = excluded.title, progress = excluded.progress,
+                episodes = excluded.episodes, details = excluded.details, cover_url = excluded.cover_url,
+                cover_data = CASE WHEN entries.cover_url IS excluded.cover_url THEN entries.cover_data END")
+                .bind::<Integer, _>(e.id)
+                .bind::<Text, _>(&e.status)
+                .bind::<Text, _>(&e.title)
+                .bind::<Integer, _>(e.progress)
+                .bind::<Nullable<Integer>, _>(e.episodes)
+                .bind::<Nullable<Text>, _>(&e.cover_url)
+                .bind::<Text, _>(&e.details)
+                .execute(conn)?;
+    Ok(())
+}
+
+pub fn insert_entry(user: i64, entry: &Entry, fields: &str) -> AppResult<()> {
+    insert_on(&mut connection()?, user, entry, fields)
+}
+
+fn insert_on(conn: &mut SqliteConnection, user: i64, entry: &Entry, fields: &str) -> AppResult<()> {
+    conn.transaction::<_, Box<dyn Error + Send + Sync>, _>(|conn| {
+        let owner = diesel::sql_query("SELECT value FROM settings WHERE key='library_owner'")
+            .get_result::<Setting>(conn)?;
+        if owner.value != user.to_string() {
+            return Err("Library account changed".into());
+        }
+        if diesel::sql_query("SELECT id,status,progress FROM entries WHERE id=?")
+            .bind::<Integer, _>(entry.id)
+            .get_result::<State>(conn)
+            .optional()?
+            .is_some()
+        {
+            return Err("Entry already exists".into());
+        }
+        put_entry(conn, entry)?;
+        put_fields(conn, entry.id, fields)?;
+        Ok(())
+    })
+}
+
 pub fn apply(user_id: i64, changes: &Changes) -> AppResult<()> {
     apply_to(&mut connection()?, user_id, changes)
 }
@@ -104,19 +146,7 @@ fn apply_to(conn: &mut SqliteConnection, user_id: i64, changes: &Changes) -> App
                 .execute(conn)?;
         }
         for e in &changes.details {
-            diesel::sql_query("INSERT INTO entries (id, status, title, progress, episodes, cover_url, details)
-                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
-                status = excluded.status, title = excluded.title, progress = excluded.progress,
-                episodes = excluded.episodes, details = excluded.details, cover_url = excluded.cover_url,
-                cover_data = CASE WHEN entries.cover_url IS excluded.cover_url THEN entries.cover_data END")
-                .bind::<Integer, _>(e.id)
-                .bind::<Text, _>(&e.status)
-                .bind::<Text, _>(&e.title)
-                .bind::<Integer, _>(e.progress)
-                .bind::<Nullable<Integer>, _>(e.episodes)
-                .bind::<Nullable<Text>, _>(&e.cover_url)
-                .bind::<Text, _>(&e.details)
-                .execute(conn)?;
+            put_entry(conn,e)?;
         }
         // A complete snapshot confirmed these entries were deleted remotely.
         // Leave pending edits for other accounts intact when switching libraries.
@@ -310,6 +340,60 @@ pub fn forget(user: i64, id: i32) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_insert_is_scoped_and_preserves_sync_state_and_edits() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(conn, 7, &Changes::default()).unwrap();
+        diesel::sql_query("UPDATE settings SET value='previous' WHERE key='last_sync'")
+            .execute(conn)
+            .unwrap();
+        let entry = Entry {
+            id: 17,
+            title: "Example".into(),
+            status: "PLANNING".into(),
+            progress: 0,
+            episodes: None,
+            cover_url: None,
+            cover_data: None,
+            details: r#"{"id":93}"#.into(),
+        };
+        assert!(insert_on(conn, 8, &entry, "{}").is_err());
+        insert_on(conn, 7, &entry, "{}").unwrap();
+        queue_on(
+            conn,
+            Edit {
+                user_id: 7,
+                id: 17,
+                progress: 1,
+                patch: None,
+            },
+        )
+        .unwrap();
+        assert!(insert_on(conn, 7, &entry, "{}").is_err());
+        assert_eq!(
+            diesel::sql_query("SELECT * FROM entries")
+                .get_result::<Entry>(conn)
+                .unwrap()
+                .progress,
+            1
+        );
+        assert_eq!(
+            diesel::sql_query("SELECT value FROM editor_data WHERE id=17")
+                .get_result::<Setting>(conn)
+                .unwrap()
+                .value,
+            "{}"
+        );
+        assert_eq!(
+            diesel::sql_query("SELECT value FROM settings WHERE key='last_sync'")
+                .get_result::<Setting>(conn)
+                .unwrap()
+                .value,
+            "previous"
+        );
+    }
 
     #[test]
     fn window_size_restores_latest_dimensions_and_ignores_invalid_settings() {

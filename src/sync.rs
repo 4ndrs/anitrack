@@ -135,13 +135,11 @@ impl Api<'_> {
             sleep_until(self.next).await;
             (self.report)(format!("Fetching {label}…"));
             eprintln!("[sync] Fetching {label}, attempt {}", attempt + 1);
-            let response = self
-                .client
-                .post(self.endpoint)
-                .bearer_auth(self.token)
-                .json(&body)
-                .send()
-                .await?;
+            let mut request = self.client.post(self.endpoint).json(&body);
+            if !self.token.is_empty() {
+                request = request.bearer_auth(self.token);
+            }
+            let response = request.send().await?;
             let headers = response.headers();
             let remaining = header(headers, "x-ratelimit-remaining");
             let limit = header(headers, "x-ratelimit-limit");
@@ -191,6 +189,101 @@ async fn account_request(user: i64, label: &str, body: Value) -> AppResult<Value
         report: &mut |_| {},
     };
     api.send(label, body, 0).await
+}
+
+const SEARCH: &str = r#"query ($term: String!, $page: Int!, $connected: Boolean!) {
+    Page(page: $page, perPage: 12) {
+        pageInfo { hasNextPage }
+        media(type: ANIME, search: $term, sort: SEARCH_MATCH) {
+            id title { romaji english native } episodes coverImage { large }
+            season seasonYear format averageScore genres status
+            startDate { year } description(asHtml: false)
+            studios(isMain: true) { nodes { name } }
+            mediaListEntry @include(if: $connected) { id status }
+        }
+    }
+}"#;
+
+pub async fn search_anime(
+    user: Option<i64>,
+    term: &str,
+    page: u32,
+) -> AppResult<(Vec<Value>, bool)> {
+    let body =
+        json!({"query":SEARCH,"variables":{"term":term,"page":page,"connected":user.is_some()}});
+    let result = if let Some(id) = user {
+        account_request(id, "anime search", body).await?
+    } else {
+        let client = Client::builder()
+            .user_agent("anitrack/0.1")
+            .timeout(Duration::from_secs(20))
+            .build()?;
+        let mut api = Api {
+            endpoint: API,
+            client: &client,
+            token: "",
+            next: Instant::now(),
+            report: &mut |_| {},
+        };
+        api.send("anime search", body, 0).await?
+    };
+    let data = &result["data"]["Page"];
+    let hits = data["media"].as_array().ok_or("Missing search results")?;
+    let more = data["pageInfo"]["hasNextPage"]
+        .as_bool()
+        .ok_or("Missing search pagination")?;
+    Ok((hits.clone(), more))
+}
+
+fn added_entry(user: i64, mut media: Value, saved: Value) -> AppResult<(Entry, String)> {
+    if saved["userId"] != user || saved["mediaId"] != media["id"] || !media["id"].is_i64() {
+        return Err("Unexpected account or anime in response".into());
+    }
+    let record: Record = serde_json::from_value(saved)?;
+    media
+        .as_object_mut()
+        .ok_or("Invalid anime")?
+        .remove("mediaListEntry");
+    Ok((
+        entry_from_media(&record, &media)?,
+        serde_json::to_string(&record.fields)?,
+    ))
+}
+
+pub async fn add_anime(user: i64, media: Value, status: &str) -> AppResult<Entry> {
+    if media.get("mediaListEntry") != Some(&Value::Null) || storage::library_owner() != Some(user) {
+        return Err("Check your account and sync your library first.".into());
+    }
+    let query = format!(
+        "mutation ($mediaId: Int!, $status: MediaListStatus!) {{
+        SaveMediaListEntry(mediaId: $mediaId, status: $status) {{
+            id mediaId userId status progress {EDIT_FIELDS}
+        }}
+    }}"
+    );
+    let result = account_request(
+        user,
+        "adding anime",
+        json!({"query":query,"variables":{"mediaId":media["id"],"status":status}}),
+    )
+    .await?;
+    let (mut entry, fields) =
+        added_entry(user, media, result["data"]["SaveMediaListEntry"].clone())?;
+    storage::insert_entry(user, &entry, &fields)?;
+    if let Some(url) = &entry.cover_url {
+        entry.cover_data =
+            tokio::time::timeout(Duration::from_secs(4), download_cover(&Client::new(), url))
+                .await
+                .ok()
+                .flatten();
+        if entry.cover_data.is_some() {
+            // A missing cover is retried by the next sync, independent of the add.
+            if let Err(e) = storage::save_covers(std::slice::from_ref(&entry)) {
+                eprintln!("[sync] Could not cache cover: {e}");
+            }
+        }
+    }
+    Ok(entry)
 }
 
 pub async fn editor_data(user: i64, id: i32) -> AppResult<Value> {
@@ -544,24 +637,28 @@ async fn fetch_details(api: &mut Api<'_>, needed: &[Record]) -> AppResult<Vec<En
                 .iter()
                 .find(|m| m["id"] == record.media_id)
                 .ok_or("Incomplete anime details")?;
-            let title = item["title"]["romaji"]
-                .as_str()
-                .or_else(|| item["title"]["english"].as_str())
-                .ok_or("Missing anime title")?;
-            let cover_url = item["coverImage"]["large"].as_str().map(str::to_string);
-            updates.push(Entry {
-                id: record.id,
-                status: record.status.clone(),
-                progress: record.progress,
-                title: title.into(),
-                episodes: item["episodes"].as_i64().map(|n| n as i32),
-                cover_url,
-                cover_data: None,
-                details: item.to_string(),
-            });
+            updates.push(entry_from_media(record, item)?);
         }
     }
     Ok(updates)
+}
+
+fn entry_from_media(record: &Record, item: &Value) -> AppResult<Entry> {
+    let title = item["title"]["romaji"]
+        .as_str()
+        .or_else(|| item["title"]["english"].as_str())
+        .ok_or("Missing anime title")?;
+    let cover_url = item["coverImage"]["large"].as_str().map(str::to_string);
+    Ok(Entry {
+        id: record.id,
+        status: record.status.clone(),
+        progress: record.progress,
+        title: title.into(),
+        episodes: item["episodes"].as_i64().map(|n| n as i32),
+        cover_url,
+        cover_data: None,
+        details: item.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -569,6 +666,28 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn added_title_uses_list_id_and_rejects_mismatched_confirmations() {
+        let media = json!({"id":93,"title":{"romaji":"Test"},"mediaListEntry":null,"episodes":12,"coverImage":{"large":"cover"}});
+        let saved =
+            json!({"id":17,"userId":4,"mediaId":93,"status":"PLANNING","progress":0,"notes":null});
+        assert!(added_entry(5, media.clone(), saved.clone()).is_err());
+        assert!(added_entry(4, json!({"id":92}), saved.clone()).is_err());
+        let (entry, fields) = added_entry(4, media, saved).unwrap();
+        assert_eq!(entry.id, 17);
+        assert_eq!(entry.cover_url.as_deref(), Some("cover"));
+        assert_eq!(entry.episodes, Some(12));
+        let details: Value = serde_json::from_str(&entry.details).unwrap();
+        assert_eq!(details["id"], 93);
+        assert!(details.get("mediaListEntry").is_none());
+        assert!(
+            serde_json::from_str::<Value>(&fields)
+                .unwrap()
+                .get("notes")
+                .is_some()
+        );
+    }
 
     #[test]
     fn queued_notes_merge_with_progress_in_both_orders() {

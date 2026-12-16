@@ -21,6 +21,19 @@ remains visible until you sync the new account.
 
 The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. List refreshes are manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
 
+## Find and add anime
+
+Select **Find anime** beside My list, enter a title, and press Enter. Search
+covers the AniList anime catalog and requires an internet connection. Select
+a result to preview it. The Search field above your own cards still filters
+the current tab offline.
+
+After connecting and syncing your account, choose a status (Planning by
+default) and select **Add to list**. AniTrack waits for AniList to confirm
+the addition, then caches it locally. **View in list** opens the matching tab
+filtered by title. If the result is already on AniList but missing locally,
+select **Sync list** to import it.
+
 ## Incremental sync
 
 **Sync list** compares a compact snapshot of AniList entry IDs, statuses and

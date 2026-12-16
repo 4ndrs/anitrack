@@ -1,3 +1,4 @@
+mod catalog;
 mod covers;
 mod editor;
 mod storage;
@@ -26,19 +27,21 @@ fn pending_edits(owner: Option<i64>) -> Vec<storage::Edit> {
         .unwrap_or_default()
 }
 
+fn card_entry(mut entry: Entry, covers: &mut covers::Covers) -> Rc<Entry> {
+    // Only the UI uses local cover URLs. Keep the remote URL in SQLite for sync.
+    entry.cover_url = entry
+        .cover_data
+        .take()
+        .map(|data| covers.insert(entry.id, data));
+    Rc::new(entry)
+}
+
 fn load_library() -> Library {
     let mut covers = covers::Covers::default();
     let entries = storage::load()
         .unwrap_or_default()
         .into_iter()
-        .map(|mut entry| {
-            // The UI only needs the local URL. Keep the remote URL in SQLite for sync.
-            entry.cover_url = entry
-                .cover_data
-                .take()
-                .map(|data| covers.insert(entry.id, data));
-            Rc::new(entry)
-        })
+        .map(|entry| card_entry(entry, &mut covers))
         .collect();
     Library { entries, covers }
 }
@@ -246,6 +249,21 @@ fn App() -> Element {
             .is_some_and(|id| Some(id) != owner());
     let locked = busy() || connecting() || needs_sync;
     let pending_count = pending.read().len();
+    let mut catalog = use_signal(|| None::<Rc<catalog::Membership>>);
+    let add_to_library = use_callback(move |entry: Entry| {
+        let mut library = entries.write();
+        let card = card_entry(entry, &mut library.covers);
+        let index = library
+            .entries
+            .partition_point(|e| e.title.to_ascii_lowercase() < card.title.to_ascii_lowercase());
+        library.entries.insert(index, card);
+    });
+    let view_list = use_callback(move |(status, title): (String, String)| {
+        search.set(title);
+        limit.set(BATCH);
+        tab.set(status);
+        catalog.set(None);
+    });
     let selected = tab();
     let query = search().to_lowercase();
     let snapshot = entries.read();
@@ -271,6 +289,13 @@ fn App() -> Element {
                 entry, user, saved, removed, close: move |_|editing.set(None)
             }
         }
+        if let Some(known)=catalog(){
+            catalog::Catalog {
+                known, user:profile().and_then(|p|p.id),
+                can_add:!locked && profile().and_then(|p|p.id).is_some(),
+                close:move |_|catalog.set(None), added:add_to_library,show:view_list
+            }
+        }
         main { class: "container",
             if account_open() {
                 AccountPanel { profile, connecting, busy: busy() || sending()>0, full, message }
@@ -286,7 +311,16 @@ fn App() -> Element {
                         else { span { class: "edit-status", "Saved locally · {pending_count} pending. Select Sync list to retry." } }
                     } else { "Your anime, all in one place." }
                 }
-            } }
+            }
+                button {class:"primary find-anime",disabled:busy() || connecting() || sending()>0,
+                    onclick:move |_|catalog.set(Some(Rc::new(if needs_sync {Default::default()} else {catalog::membership(&entries.peek().entries)}))),
+                    svg {view_box:"0 0 24 24",width:"18",height:"18",stroke:"currentColor",stroke_width:"2.3",fill:"none",stroke_linecap:"round",
+                        circle {cx:"10",cy:"10",r:"7"}
+                        path {d:"M15 15l6 6"}
+                    }
+                    "Find anime"
+                }
+            }
             nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
             div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
             if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
