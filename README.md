@@ -1,6 +1,6 @@
 # AniTrack
 
-A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. This first version only reads your AniList data.
+A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. Episode progress edits are sent to AniList.
 
 ## Run
 
@@ -19,7 +19,7 @@ account**. Cancel keeps your current connection. Connect replaces the saved
 credentials only after AniList verifies the new token. The previous library
 remains visible until you sync the new account.
 
-The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. Sync is manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
+The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. List refreshes are manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
 
 ## Incremental sync
 
@@ -31,3 +31,16 @@ are applied only after every chunk and required details request succeeds.
 For fresh catalog information on existing titles (such as episode totals,
 scores or artwork), open **Account**, check **Refresh all anime details on next
 sync**, then select **Sync list**. Unchanged cover URLs retain their cached images.
+
+## Episode progress
+
+After upgrading, select **Sync list** once to associate the cached library
+with your AniList account. Hover over a cover or tab to the circular controls.
+Use **−** and **+** to adjust episodes. This does not change the watch status.
+
+AniTrack saves each change in SQLite before sending the new episode count to
+AniList. Amber progress means the edit is awaiting confirmation. If the upload
+fails, select **Sync list** to retry. The latest local count takes precedence
+over edits made elsewhere while it was pending. Pending edits survive restarts
+and belong to the account that made them. AniTrack never recreates deleted
+AniList entries.

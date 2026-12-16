@@ -525,3 +525,46 @@ h1 {
   accent-color: #3db4f2;
   margin: 0;
 }
+.episode-controls {
+  position: absolute;
+  bottom: 40px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 12px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s;
+}
+.poster:hover .episode-controls,.episode-controls:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.episode-controls button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  background: #3db4f2;
+  color: #0b1622;
+  font: 600 24px/1 system-ui;
+  box-shadow: 0 2px 8px #060d2270;
+}
+.episode-controls button:hover:enabled {
+  background: #80d2ff;
+}
+.episode-controls button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+.episode-controls button:disabled {
+  cursor: default;
+}
+.progress.pending,.edit-status {
+  color: #ffd27c;
+}
+.edit-status {
+  font-size: 13px;
+}

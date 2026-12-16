@@ -3,6 +3,7 @@ mod storage;
 mod sync;
 
 use dioxus::prelude::*;
+use futures_util::StreamExt;
 use std::rc::Rc;
 use storage::Entry;
 
@@ -11,6 +12,17 @@ const BATCH: usize = 48;
 struct Library {
     entries: Vec<Rc<Entry>>,
     covers: covers::Covers,
+}
+
+fn next_episode(progress: i32, total: Option<i32>, delta: i32) -> Option<i32> {
+    let value = progress.checked_add(delta)?;
+    (value >= 0 && (delta < 0 || total.is_none_or(|max| value <= max))).then_some(value)
+}
+
+fn pending_edits(owner: Option<i64>) -> Vec<storage::Edit> {
+    owner
+        .and_then(|id| storage::pending(id).ok())
+        .unwrap_or_default()
 }
 
 fn load_library() -> Library {
@@ -81,6 +93,74 @@ fn App() -> Element {
     let mut profile = use_signal(sync::saved_profile);
     let mut account_open = use_signal(|| profile.peek().is_none());
     let connecting = use_signal(|| false);
+    let mut owner = use_signal(storage::library_owner);
+    let mut pending = use_signal(|| pending_edits(*owner.peek()));
+    let mut sending = use_signal(|| 0usize);
+    let worker = use_coroutine(
+        move |mut jobs: UnboundedReceiver<storage::Edit>| async move {
+            let mut next = tokio::time::Instant::now();
+            while let Some(edit) = jobs.next().await {
+                // Collapse rapid clicks and recheck after waiting for the rate limit.
+                let now = tokio::time::Instant::now();
+                if next <= now + std::time::Duration::from_secs(3) {
+                    tokio::time::sleep_until(next.max(now + std::time::Duration::from_millis(150)))
+                        .await;
+                    let current = pending.peek().contains(&edit);
+                    if current {
+                        match sync::send_edit(edit, &mut next).await {
+                            Ok(()) => pending.write().retain(|p| *p != edit),
+                            Err(e) => eprintln!("[sync] Episode update pending: {e}"),
+                        }
+                    }
+                }
+                sending -= 1;
+            }
+        },
+    );
+    let edit_progress = use_callback(move |(id, delta): (i32, i32)| {
+        let Some(user_id) = *owner.peek() else {
+            return;
+        };
+        if *busy.peek()
+            || *connecting.peek()
+            || profile
+                .peek()
+                .as_ref()
+                .and_then(|p| p.id)
+                .is_some_and(|id| id != user_id)
+        {
+            return;
+        }
+        let mut library = entries.write();
+        let Some(entry) = library.entries.iter_mut().find(|e| e.id == id) else {
+            return;
+        };
+        let Some(progress) = next_episode(entry.progress, entry.episodes, delta) else {
+            return;
+        };
+        let edit = storage::Edit {
+            user_id,
+            id,
+            progress,
+        };
+        if let Err(e) = storage::queue(edit) {
+            message.set(format!("Could not save episode locally: {e}"));
+            return;
+        }
+        Rc::make_mut(entry).progress = progress;
+        pending.with_mut(|edits| {
+            edits.retain(|p| p.id != id);
+            edits.push(edit);
+        });
+        sending += 1;
+        worker.send(edit);
+    });
+    let needs_sync = owner().is_none()
+        || profile()
+            .and_then(|p| p.id)
+            .is_some_and(|id| Some(id) != owner());
+    let locked = busy() || connecting() || needs_sync;
+    let pending_count = pending.read().len();
     let selected = tab();
     let query = search().to_lowercase();
     let snapshot = entries.read();
@@ -93,20 +173,33 @@ fn App() -> Element {
         .collect();
     rsx! {
         document::Stylesheet { href: CSS }
-        header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" } button { class: "primary", disabled: busy() || connecting() || profile.read().is_none(), onclick: move |_| async move {
+        header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" } button { class: "primary", disabled: busy() || connecting() || sending()>0 || profile.read().is_none(), onclick: move |_| async move {
             busy.set(true); message.set("Syncing your list…".into());
             match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
+            owner.set(storage::library_owner());
+            pending.set(pending_edits(owner()));
             busy.set(false);
         }, if busy() { "Syncing…" } else { "Sync list" } } } }
         main { class: "container",
             if account_open() {
-                AccountPanel { profile, connecting, busy, full, message }
+                AccountPanel { profile, connecting, busy: busy() || sending()>0, full, message }
             }
-            div { class: "page-head relative", div { p { class: "eyebrow", "YOUR ANIME" } h1 { "My list" } p { class: "subtitle", "Your anime, all in one place." } } }
+            div { class: "page-head relative", div {
+                p { class: "eyebrow", "YOUR ANIME" }
+                h1 { "My list" }
+                p { class: "subtitle", role: "status",
+                    if needs_sync && !library.is_empty() {
+                        "Sync list to enable episode editing for this account."
+                    } else if pending_count > 0 {
+                        if sending()>0 { "Saving episode progress…" }
+                        else { span { class: "edit-status", "Saved locally · {pending_count} pending. Select Sync list to retry." } }
+                    } else { "Your anime, all in one place." }
+                }
+            } }
             nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
             div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
             if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
-                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry) } } }
+                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress } } }
                 if visible.len() > limit() {
                     button {
                         class: "subtle my-8 mx-auto block",
@@ -125,7 +218,7 @@ fn App() -> Element {
 }
 
 #[component]
-fn AnimeCard(entry: Rc<Entry>) -> Element {
+fn AnimeCard(entry: Rc<Entry>, locked: bool, pending: bool, edit: Callback<(i32, i32)>) -> Element {
     let details: serde_json::Value = serde_json::from_str(&entry.details).unwrap_or_default();
     let year = details["seasonYear"]
         .as_i64()
@@ -151,7 +244,34 @@ fn AnimeCard(entry: Rc<Entry>) -> Element {
         .episodes
         .map(|n| n.to_string())
         .unwrap_or_else(|| "?".into());
-    rsx! { article { class: "card", tabindex: "0", div { class: "poster", if let Some(src) = entry.cover_url.as_deref() { img { loading: "lazy", src: "{src}", alt: "{entry.title}" } } else { div { class: "poster-placeholder", "No cover" } } span { class: "progress", "{entry.progress} / {total}" } } h2 { "{entry.title}" }
+    let id = entry.id;
+    rsx! {
+        article { class: "card", tabindex: "0",
+            div { class: "poster",
+                if let Some(src) = entry.cover_url.as_deref() {
+                    img { loading: "lazy", src: "{src}", alt: "{entry.title}" }
+                } else {
+                    div { class: "poster-placeholder", "No cover" }
+                }
+                div { class: "episode-controls",
+                    button {
+                        aria_label: "Decrease episode progress for {entry.title}",
+                        disabled: locked || entry.progress <= 0,
+                        onclick: move |_| edit.call((id,-1)),
+                        "−"
+                    }
+                    button {
+                        aria_label: "Increase episode progress for {entry.title}",
+                        disabled: locked || next_episode(entry.progress,entry.episodes,1).is_none(),
+                        onclick: move |_| edit.call((id,1)),
+                        "+"
+                    }
+                }
+                span { class: if pending { "progress pending" } else { "progress" },
+                    "{entry.progress} / {total}"
+                }
+            }
+            h2 { "{entry.title}" }
         div { class: "preview", div { class: "preview-top", span { "{season} {year}" } span { class: "score", "{score}" } } p { "{format}  •  {total} episodes" } div { class: "genres", for genre in genres { span { "{genre}" } } } }
     } }
 }
@@ -160,7 +280,7 @@ fn AnimeCard(entry: Rc<Entry>) -> Element {
 fn AccountPanel(
     mut profile: Signal<Option<sync::Profile>>,
     mut connecting: Signal<bool>,
-    busy: Signal<bool>,
+    busy: bool,
     mut full: Signal<bool>,
     mut message: Signal<String>,
 ) -> Element {
@@ -168,7 +288,7 @@ fn AccountPanel(
     let mut error = use_signal(String::new);
     let mut client_id = use_signal(String::new);
     let mut token = use_signal(String::new);
-    let locked = busy() || connecting();
+    let locked = busy || connecting();
     rsx! {
         section { class: "account",
             if let Some(current) = profile() {
@@ -255,4 +375,12 @@ fn AccountPanel(
             }
         }
     }
+}
+
+#[test]
+fn episode_bounds_allow_unknown_totals() {
+    assert_eq!(next_episode(0, None, -1), None);
+    assert_eq!(next_episode(12, Some(12), 1), None);
+    assert_eq!(next_episode(12, None, 1), Some(13));
+    assert_eq!(next_episode(12, Some(12), -1), Some(11));
 }

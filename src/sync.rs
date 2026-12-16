@@ -120,7 +120,11 @@ struct Api<'a> {
 
 impl Api<'_> {
     async fn request(&mut self, label: &str, body: Value) -> AppResult<Value> {
-        for attempt in 0..=3 {
+        self.send(label, body, 3).await
+    }
+
+    async fn send(&mut self, label: &str, body: Value, retries: u32) -> AppResult<Value> {
+        for attempt in 0..=retries {
             let wait = self.next.saturating_duration_since(Instant::now());
             if wait >= Duration::from_secs(3) {
                 (self.report)(format!(
@@ -164,11 +168,76 @@ impl Api<'_> {
                 return Ok(value);
             }
         }
-        Err(
-            format!("AniList is still rate limiting {label} after 3 retries. Try again later.")
-                .into(),
-        )
+        Err(format!("AniList is still rate limiting {label}. Please try again later.").into())
     }
+}
+
+const SAVE_PROGRESS: &str = r#"mutation ($id: Int!, $progress: Int!) {
+    SaveMediaListEntry(id: $id, progress: $progress) { id userId progress }
+}"#;
+
+async fn upload(api: &mut Api<'_>, edit: storage::Edit) -> AppResult<()> {
+    let response = api
+        .send(
+            "episode progress",
+            json!({
+                "query": SAVE_PROGRESS, "variables": {"id":edit.id,"progress":edit.progress}
+            }),
+            0,
+        )
+        .await?;
+    let saved = &response["data"]["SaveMediaListEntry"];
+    if saved["id"] != edit.id
+        || saved["userId"] != edit.user_id
+        || saved["progress"] != edit.progress
+    {
+        return Err("AniList did not confirm the requested progress".into());
+    }
+    Ok(())
+}
+
+pub async fn send_edit(edit: storage::Edit, next: &mut Instant) -> AppResult<()> {
+    let account = Account::decode(credentials()?.get_password()?);
+    if account.user_id != Some(edit.user_id) {
+        return Err("Sync the correct account first".into());
+    }
+    let client = Client::builder()
+        .user_agent("anitrack/0.1")
+        .timeout(Duration::from_secs(12))
+        .build()?;
+    let mut api = Api {
+        endpoint: API,
+        client: &client,
+        token: &account.token,
+        next: *next,
+        report: &mut |_| {},
+    };
+    let result = upload(&mut api, edit).await;
+    *next = api.next;
+    result?;
+    storage::acknowledge(edit)
+}
+
+// Reconcile against the fetched snapshot before planning local writes. A response
+// lost after a successful mutation needs no second write.
+async fn retry_progress(
+    api: &mut Api<'_>,
+    records: &mut HashMap<i32, Record>,
+    edits: Vec<storage::Edit>,
+    mut confirm: impl FnMut(storage::Edit) -> AppResult<()>,
+) -> AppResult<()> {
+    for edit in edits {
+        let Some(record) = records.get_mut(&edit.id) else {
+            // Never recreate an entry removed on AniList.
+            continue;
+        };
+        if record.progress != edit.progress {
+            upload(api, edit).await?;
+            record.progress = edit.progress;
+        }
+        confirm(edit)?;
+    }
+    Ok(())
 }
 
 pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bool> {
@@ -189,7 +258,7 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
     } else {
         viewer(&mut api).await?.id
     };
-    let (records, name) = fetch_index(&mut api, user_id).await?;
+    let (mut records, name) = fetch_index(&mut api, user_id).await?;
     // Backfill older credentials and pick up renames without another API request.
     if account.username.as_ref() != Some(&name)
         && key.get_password().ok().as_ref() == Some(&original)
@@ -203,6 +272,13 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
             eprintln!("[sync] Could not update cached profile");
         }
     }
+    retry_progress(
+        &mut api,
+        &mut records,
+        storage::pending(user_id)?,
+        storage::acknowledge,
+    )
+    .await?;
     let (mut changes, needed) = plan(records, storage::states()?, full);
     changes.details = fetch_details(&mut api, &needed).await?;
     let count = changes.details.len() + changes.updated.len() + changes.removed.len();
@@ -212,7 +288,7 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
         changes.updated.len(),
         changes.removed.len()
     );
-    storage::apply(&changes)?;
+    storage::apply(user_id, &changes)?;
     let mut missing = storage::missing_covers()?;
     if !missing.is_empty() {
         report(format!("Fetching {} missing covers…", missing.len()));
@@ -410,6 +486,94 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn failed_progress_is_retried_without_changing_other_fields() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for result in [
+                json!({"errors":[{"message":"unavailable"}]}),
+                json!({"data":{"SaveMediaListEntry":{"id":17,"userId":4,"progress":6}}}),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut size = 0;
+                for line in reader.by_ref().lines() {
+                    let line = line.unwrap().to_lowercase();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(len) = line.strip_prefix("content-length: ") {
+                        size = len.parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; size];
+                reader.read_exact(&mut body).unwrap();
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["variables"], json!({"id":17,"progress":6}));
+                assert!(!request["query"].as_str().unwrap().contains("status"));
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{result}"
+                )
+                .unwrap();
+            }
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let edit = storage::Edit {
+                    user_id: 4,
+                    id: 17,
+                    progress: 6,
+                };
+                let mut records = HashMap::from([(
+                    17,
+                    Record {
+                        id: 17,
+                        media_id: 93,
+                        status: "CURRENT".into(),
+                        progress: 5,
+                    },
+                )]);
+                let mut api = Api {
+                    endpoint: &endpoint,
+                    client: &client,
+                    token: "",
+                    next: Instant::now(),
+                    report: &mut |_| {},
+                };
+                let mut confirmed = vec![];
+                assert!(
+                    retry_progress(&mut api, &mut records, vec![edit], |e| {
+                        confirmed.push(e);
+                        Ok(())
+                    })
+                    .await
+                    .is_err()
+                );
+                assert!(confirmed.is_empty());
+                assert_eq!(records[&17].progress, 5);
+                api.next = Instant::now();
+                retry_progress(&mut api, &mut records, vec![edit], |e| {
+                    confirmed.push(e);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+                assert_eq!(confirmed, [edit]);
+                assert_eq!(records[&17].progress, 6);
+                // After a lost response, an already matching snapshot needs no network call.
+                retry_progress(&mut api, &mut records, vec![edit], |_| Ok(()))
+                    .await
+                    .unwrap();
+            });
+        server.join().unwrap();
+    }
 
     #[test]
     fn legacy_credentials_keep_the_id_without_a_name() {

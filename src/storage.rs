@@ -1,5 +1,5 @@
 use diesel::prelude::*;
-use diesel::sql_types::{Integer, Nullable, Text};
+use diesel::sql_types::{BigInt, Integer, Nullable, Text};
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 use std::error::Error;
 
@@ -55,11 +55,11 @@ pub struct Changes {
     pub removed: Vec<i32>,
 }
 
-pub fn apply(changes: &Changes) -> AppResult<()> {
-    apply_to(&mut connection()?, changes)
+pub fn apply(user_id: i64, changes: &Changes) -> AppResult<()> {
+    apply_to(&mut connection()?, user_id, changes)
 }
 
-fn apply_to(conn: &mut SqliteConnection, changes: &Changes) -> AppResult<()> {
+fn apply_to(conn: &mut SqliteConnection, user_id: i64, changes: &Changes) -> AppResult<()> {
     conn.transaction::<_, diesel::result::Error, _>(|conn| {
         for id in &changes.removed {
             diesel::sql_query("DELETE FROM entries WHERE id = ?")
@@ -88,6 +88,14 @@ fn apply_to(conn: &mut SqliteConnection, changes: &Changes) -> AppResult<()> {
                 .bind::<Text, _>(&e.details)
                 .execute(conn)?;
         }
+        // A complete snapshot confirmed these entries were deleted remotely.
+        // Leave pending edits for other accounts intact when switching libraries.
+        diesel::sql_query("DELETE FROM pending_progress WHERE user_id = ?
+            AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.id = pending_progress.id)")
+            .bind::<BigInt, _>(user_id)
+            .execute(conn)?;
+        diesel::sql_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_owner', ?)")
+            .bind::<Text, _>(user_id.to_string()).execute(conn)?;
         diesel::sql_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_sync', 'Last synced ' || datetime('now') || ' UTC')").execute(conn)?;
         Ok(())
     })?;
@@ -119,9 +127,159 @@ pub fn save_covers(entries: &[Entry]) -> AppResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Debug, QueryableByName)]
+pub struct Edit {
+    #[diesel(sql_type = BigInt)]
+    pub user_id: i64,
+    #[diesel(sql_type = Integer)]
+    pub id: i32,
+    #[diesel(sql_type = Integer)]
+    pub progress: i32,
+}
+
+pub fn library_owner() -> Option<i64> {
+    diesel::sql_query("SELECT value FROM settings WHERE key = 'library_owner'")
+        .get_result::<Setting>(&mut connection().ok()?)
+        .ok()?
+        .value
+        .parse()
+        .ok()
+}
+
+pub fn pending(user_id: i64) -> AppResult<Vec<Edit>> {
+    Ok(
+        diesel::sql_query("SELECT * FROM pending_progress WHERE user_id = ? ORDER BY id")
+            .bind::<BigInt, _>(user_id)
+            .load(&mut connection()?)?,
+    )
+}
+
+pub fn queue(edit: Edit) -> AppResult<()> {
+    queue_on(&mut connection()?, edit)
+}
+
+fn queue_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
+    conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let changed = diesel::sql_query(
+            "UPDATE entries SET progress = ? WHERE id = ?
+            AND (episodes IS NULL OR ? <= episodes OR ? < progress)
+            AND EXISTS (SELECT 1 FROM settings WHERE key = 'library_owner' AND value = ?)",
+        )
+        .bind::<Integer, _>(edit.progress)
+        .bind::<Integer, _>(edit.id)
+        .bind::<Integer, _>(edit.progress)
+        .bind::<Integer, _>(edit.progress)
+        .bind::<Text, _>(edit.user_id.to_string())
+        .execute(conn)?;
+        if changed != 1 {
+            return Err(diesel::result::Error::NotFound);
+        }
+        diesel::sql_query(
+            "INSERT OR REPLACE INTO pending_progress (user_id,id,progress) VALUES (?,?,?)",
+        )
+        .bind::<BigInt, _>(edit.user_id)
+        .bind::<Integer, _>(edit.id)
+        .bind::<Integer, _>(edit.progress)
+        .execute(conn)?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+pub fn acknowledge(edit: Edit) -> AppResult<()> {
+    acknowledge_on(&mut connection()?, edit)
+}
+
+fn acknowledge_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
+    // A newer click may have replaced this value while the request was in flight.
+    diesel::sql_query("DELETE FROM pending_progress WHERE user_id = ? AND id = ? AND progress = ?")
+        .bind::<BigInt, _>(edit.user_id)
+        .bind::<Integer, _>(edit.id)
+        .bind::<Integer, _>(edit.progress)
+        .execute(conn)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_progress_and_latest_pending_value_are_atomic_and_account_scoped() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(conn, 7, &Changes::default()).unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',1,12,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let first = Edit {
+            user_id: 7,
+            id: 1,
+            progress: 2,
+        };
+        let latest = Edit {
+            progress: 3,
+            ..first
+        };
+        queue_on(conn, first).unwrap();
+        queue_on(conn, latest).unwrap();
+        acknowledge_on(conn, first).unwrap();
+        assert!(
+            queue_on(
+                conn,
+                Edit {
+                    user_id: 8,
+                    ..first
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            queue_on(
+                conn,
+                Edit {
+                    progress: 13,
+                    ..first
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            queue_on(
+                conn,
+                Edit {
+                    progress: -1,
+                    ..first
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(
+            diesel::sql_query("SELECT * FROM entries")
+                .get_result::<Entry>(conn)
+                .unwrap()
+                .progress,
+            3
+        );
+        let pending = |conn: &mut SqliteConnection| {
+            diesel::sql_query("SELECT * FROM pending_progress")
+                .load::<Edit>(conn)
+                .unwrap()
+        };
+        assert_eq!(pending(conn), [latest]);
+        acknowledge_on(conn, latest).unwrap();
+        assert!(pending(conn).is_empty());
+
+        queue_on(conn, latest).unwrap();
+        let cleared = Changes {
+            removed: vec![1],
+            ..Default::default()
+        };
+        apply_to(conn, 8, &cleared).unwrap();
+        assert_eq!(pending(conn), [latest]);
+        apply_to(conn, 7, &cleared).unwrap();
+        assert!(pending(conn).is_empty());
+    }
 
     #[test]
     fn delta_is_atomic_and_preserves_unchanged_covers() {
@@ -148,7 +306,7 @@ mod tests {
         )
         .execute(conn)
         .unwrap();
-        assert!(apply_to(conn, &changes).is_err());
+        assert!(apply_to(conn, 7, &changes).is_err());
         let load = |conn: &mut SqliteConnection| {
             diesel::sql_query("SELECT * FROM entries")
                 .load::<Entry>(conn)
@@ -158,17 +316,17 @@ mod tests {
         diesel::sql_query("DROP TRIGGER fail")
             .execute(conn)
             .unwrap();
-        apply_to(conn, &changes).unwrap();
+        apply_to(conn, 7, &changes).unwrap();
         let rows = load(conn);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].progress, 12);
         assert_eq!(rows[0].cover_data.as_deref(), Some("cached"));
         changes.details = rows;
         changes.details[0].cover_data = None;
-        apply_to(conn, &changes).unwrap();
+        apply_to(conn, 7, &changes).unwrap();
         assert_eq!(load(conn)[0].cover_data.as_deref(), Some("cached"));
         changes.details[0].cover_url = Some("new".into());
-        apply_to(conn, &changes).unwrap();
+        apply_to(conn, 7, &changes).unwrap();
         assert!(load(conn)[0].cover_data.is_none());
     }
 }

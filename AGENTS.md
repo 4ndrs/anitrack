@@ -14,7 +14,8 @@ AniList library and keeps the last synced list and covers available offline.
 
 ## Keep these behaviors intact
 
-- Sync is manual and read-only on AniList unless the task explicitly changes it.
+- List refreshes are manual. Only episode progress edits write to AniList.
+  Save edits locally first and retry pending counts for the same account on sync.
 - Keep the cached list usable when offline or when a list request fails.
   Fetch all pages successfully before replacing the list.
 - Store tokens only in the OS credential store. Keep them out of logs,
