@@ -41,3 +41,11 @@ AniList library and keeps the last synced list and covers available offline.
 - For UI changes, run `npm ci` if dependencies are missing, then `npm run css`
   and `dx serve --desktop`. Check the affected interaction when a desktop
   session is available. See `README.md` for platform setup.
+
+## Licensing
+
+- Keep dependencies compatible with GPL-3.0-or-later. Run
+  `cargo deny --locked check licenses` after dependency changes. Review
+  new licenses and attribution requirements before editing `deny.toml`.
+- Check native libraries, frontend assets and bundled tools separately.
+  Keep notices and the matching source archive in the release workflow.

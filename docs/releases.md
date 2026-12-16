@@ -44,7 +44,7 @@ in System Settings → Privacy & Security.
 
 ## Package locally
 
-Install stable Rust and the Dioxus CLI (CI uses 0.7.12). Run commands from
+Install Python 3.9+, stable Rust and the Dioxus CLI (CI uses 0.7.12). Run commands from
 the repository root. Builds embed the checked-in CSS. After styling changes,
 run `npm ci && npm run css` and include the generated CSS in your commit.
 
@@ -88,13 +88,9 @@ Add this line to `/etc/portage/package.accept_keywords` or a file inside it.
 =media-video/anitrack-9999::anitrack-local **
 ```
 
-The repository currently has no application license. If you accept the
-ebuild's conservative license classification, add this line to
-`/etc/portage/package.license` or a file inside it.
-
-```text
-=media-video/anitrack-9999::anitrack-local all-rights-reserved
-```
+The ebuild declares GPL-3+ for AniTrack. No special proprietary license
+acceptance is needed. Remove any previous AniTrack-specific
+`all-rights-reserved` entry from your local configuration.
 
 Run `emerge --ask =media-video/anitrack-9999::anitrack-local` to install
 or rebuild from the latest source. Refresh the overlay copy if the ebuild
@@ -107,9 +103,37 @@ changes. This installs the executable, icon and desktop menu entry.
 2. Push a matching tag such as `v0.1.0` only when ready to publish.
 3. The tag workflow runs CI, verifies the version, and builds all three
    packages. After all succeed, it creates a GitHub Release with generated
-   notes, the packages and SHA256SUMS using the workflow token.
+   notes, all three binaries, the matching source archive, LICENSE,
+   THIRD-PARTY-NOTICES.txt and SHA256SUMS using the workflow token.
 
 To check a release download, save SHA256SUMS beside it and run
 `sha256sum --check --ignore-missing SHA256SUMS` on Linux. On macOS run
 `shasum -a 256 AniTrack-*.dmg` and compare the matching line in SHA256SUMS.
 Updates are manual.
+
+
+## Source and notices
+
+Download the **AniTrack-source** artifact from the same manual run as
+the binary, or use the versioned source tarball attached to the release.
+GitHub's automatic source snapshots omit the vendored dependencies.
+
+Extract the tarball and run `cargo build --frozen --release` in its root
+with Rust and the native development libraries installed. The archive
+includes Cargo sources, the lockfile, a local Cargo source configuration,
+CSS and packaging scripts. Recreating the installers also requires the
+platform tools described above. Packaging tools may need network access.
+
+To produce the archive locally, run `scripts/package-source.sh` from a
+clean checkout on Linux. It packages the committed revision and checks
+offline dependency resolution. Keep source and binaries from the same
+revision together when redistributing them.
+
+CI runs cargo-deny against the entire dependency graph. Run
+`cargo deny --locked check licenses` locally. Review new exceptions and
+any changes to native libraries or embedded assets before publishing.
+`python3 scripts/notices.py` collects Cargo metadata and top-level notice
+files plus Tailwind, libxdo and AppImage runtime notices. Some crates only
+supply metadata or inline notices. Review those sources and any nested
+third-party code separately. The Gentoo ebuild itself retains its GPL-2
+header.

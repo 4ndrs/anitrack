@@ -19,6 +19,10 @@ if otool -L "$bin" | grep -E '^[[:space:]]+(/opt/|/usr/local/|/Users/)'; then
     exit 1
 fi
 
+python3 scripts/notices.py
+mkdir -p "$app/Contents/Resources"
+cp LICENSE target/packages/THIRD-PARTY-NOTICES.txt "$app/Contents/Resources/"
+
 # Ad-hoc signing for personal builds. No Developer ID credentials or notarization.
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

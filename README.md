@@ -97,3 +97,18 @@ holds the token and cached AniList identity. Restoring SQLite alone on a
 new machine requires reconnecting. The bundle ID `dev.4ndrs.anitrack` is
 independent of these paths and the numeric AniList OAuth client ID you enter
 during authorization.
+
+## License
+
+Copyright © 2026 AniTrack contributors.
+
+AniTrack is free software. You can redistribute it and modify it under the
+GNU General Public License as published by the Free Software Foundation,
+either version 3 of the License, or (at your option) any later version
+(`GPL-3.0-or-later`). AniTrack comes without any warranty, including the
+implied warranties of merchantability and fitness for a particular purpose.
+See [LICENSE](LICENSE) for the full terms.
+
+Third-party components retain their own licenses. For a packaged build,
+download the matching source archive and third-party notices from the same
+[release](https://github.com/4ndrs/anitrack/releases) or Actions run.

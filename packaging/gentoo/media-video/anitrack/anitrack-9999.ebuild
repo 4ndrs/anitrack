@@ -11,10 +11,8 @@ DESCRIPTION="Desktop AniList tracker with an offline SQLite library"
 HOMEPAGE="https://github.com/4ndrs/anitrack"
 EGIT_REPO_URI="https://github.com/4ndrs/anitrack.git"
 
-# The application source does not currently declare a redistribution license.
-LICENSE="all-rights-reserved"
+LICENSE="GPL-3+"
 SLOT="0"
-RESTRICT="mirror bindist"
 
 DEPEND="
 	dev-db/sqlite:3
@@ -48,5 +46,6 @@ src_install() {
 	dobin "$(cargo_target_dir)/anitrack"
 	domenu packaging/linux/anitrack.desktop
 	doicon -s 1024 packaging/icons/anitrack.png
+	dodoc LICENSE
 	einstalldocs
 }

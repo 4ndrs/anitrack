@@ -25,6 +25,7 @@ jobs:
           npm ci
           npm run css
           git diff --exit-code -- assets/main.css
+      - run: scripts/check-licenses-ci.sh
       - run: cargo fmt --check
       - run: cargo check --locked
       - run: cargo clippy --locked --all-targets

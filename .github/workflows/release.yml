@@ -39,6 +39,19 @@ jobs:
       - name: Build and verify ad-hoc signed DMG
         if: runner.os == 'macOS'
         run: scripts/package-macos.sh
+      - name: Package source and third-party notices
+        if: runner.os == 'Linux'
+        run: scripts/package-source.sh
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: AniTrack-source
+          path: |
+            target/packages/AniTrack-*-source.tar.gz
+            target/packages/LICENSE
+            target/packages/THIRD-PARTY-NOTICES.txt
+          if-no-files-found: error
+          retention-days: 14
       - uses: actions/upload-artifact@v7
         with:
           name: AniTrack-${{ matrix.runner }}
@@ -68,7 +81,10 @@ jobs:
           test -f "AniTrack-${GITHUB_REF_NAME#v}-x86_64.AppImage"
           test -f "AniTrack-${GITHUB_REF_NAME#v}-arm64.dmg"
           test -f "AniTrack-${GITHUB_REF_NAME#v}-x86_64.dmg"
-          sha256sum AniTrack-* > SHA256SUMS
+          test -s "AniTrack-${GITHUB_REF_NAME#v}-source.tar.gz"
+          test -s LICENSE
+          test -s THIRD-PARTY-NOTICES.txt
+          sha256sum AniTrack-* LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes --title "AniTrack ${GITHUB_REF_NAME#v}" \
-            AniTrack-* SHA256SUMS
+            AniTrack-* LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS
