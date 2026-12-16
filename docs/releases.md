@@ -61,40 +61,32 @@ pinned SHA-256 values before rebuilding.
 
 ## Gentoo source install
 
-The live ebuild fetches the GitHub default branch and builds with Cargo
-and the committed lockfile. Push the packaging and embedded CSS changes
-to that branch before using it. Local working tree changes are excluded.
-The build needs network access during unpack for Git and Cargo dependencies.
-No Dioxus CLI or Node installation is needed for this route.
+The [4ndrs Gentoo overlay](https://github.com/4ndrs/gentoo-overlay)
+provides a live ebuild that compiles the latest AniTrack default branch
+with Cargo. Local working tree changes are excluded. The build uses the
+committed CSS and lockfile, so it needs neither Node nor the Dioxus CLI.
 
-Copy the overlay from the repository root as root.
+With Git and `app-eselect/eselect-repository` installed, register and sync the overlay as root.
 
 ```sh
-install -d /var/db/repos/anitrack-local
-cp -R packaging/gentoo/{media-video,metadata,profiles} /var/db/repos/anitrack-local/
+eselect repository add 4ndrs git https://github.com/4ndrs/gentoo-overlay.git
+emaint sync -r 4ndrs
 ```
 
-Add `/etc/portage/repos.conf/anitrack-local.conf` with the following contents.
-
-```ini
-[anitrack-local]
-location = /var/db/repos/anitrack-local
-auto-sync = no
-```
-
-Add this line to `/etc/portage/package.accept_keywords` or a file inside it.
+Add the following line to `/etc/portage/package.accept_keywords` or to a
+file inside it if it is a directory.
 
 ```text
-=media-video/anitrack-9999::anitrack-local **
+=media-video/anitrack-9999::4ndrs **
 ```
 
-The ebuild declares GPL-3+ for AniTrack. No special proprietary license
-acceptance is needed. Remove any previous AniTrack-specific
-`all-rights-reserved` entry from your local configuration.
+Run `emerge --ask =media-video/anitrack-9999::4ndrs` to install or rebuild
+from the latest source. Syncing the overlay refreshes the build recipe.
+Rebuilding fetches the latest application code.
 
-Run `emerge --ask =media-video/anitrack-9999::anitrack-local` to install
-or rebuild from the latest source. Refresh the overlay copy if the ebuild
-changes. This installs the executable, icon and desktop menu entry.
+If migrating from the old manual overlay, replace the `::anitrack-local`
+keyword entry and disable the old local repository after verifying the
+new install.
 
 ## Publish a version
 
@@ -135,5 +127,4 @@ any changes to native libraries or embedded assets before publishing.
 `python3 scripts/notices.py` collects Cargo metadata and top-level notice
 files plus Tailwind, libxdo and AppImage runtime notices. Some crates only
 supply metadata or inline notices. Review those sources and any nested
-third-party code separately. The Gentoo ebuild itself retains its GPL-2
-header.
+third-party code separately.

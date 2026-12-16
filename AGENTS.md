@@ -49,3 +49,15 @@ AniList library and keeps the last synced list and covers available offline.
   new licenses and attribution requirements before editing `deny.toml`.
 - Check native libraries, frontend assets and bundled tools separately.
   Keep notices and the matching source archive in the release workflow.
+
+## Gentoo packaging
+
+- The live ebuild lives in https://github.com/4ndrs/gentoo-overlay at
+  `media-video/anitrack/anitrack-9999.ebuild`. The usual local checkout is
+  `~/Suzume/Developer/gentoo-overlay`. Keep the overlay in that repository.
+- When changing native dependencies, minimum Rust version, build commands,
+  licensing or installed files, check whether the ebuild needs updating.
+  Flag any required companion changes in the handoff. When editing the
+  overlay, run `pkgcheck scan --exit error media-video/anitrack` there.
+- The live ebuild fetches AniTrack's default branch. Ordinary commits and
+  release tags need no version bump or cross-repository publication.
