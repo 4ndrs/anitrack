@@ -8,13 +8,14 @@
         if (!width) return;
 
         const viewport = document.documentElement;
+        const headerBottom = document.querySelector('.header')?.getBoundingClientRect().bottom ?? 0;
         const right = anchor.right + gap;
         const left = anchor.left - gap - width;
         const x = right + width + gap <= viewport.clientWidth ? right : left;
         const y = anchor.top + anchor.height * 0.03;
         preview.style.left = Math.max(gap, x) + 'px';
-        preview.style.top = Math.max(gap, Math.min(y, viewport.clientHeight - height - gap)) + 'px';
-        preview.style.visibility = anchor.bottom > 0 && anchor.top < viewport.clientHeight
+        preview.style.top = Math.max(headerBottom + gap, Math.min(y, viewport.clientHeight - height - gap)) + 'px';
+        preview.style.visibility = anchor.bottom > headerBottom && anchor.top < viewport.clientHeight
             ? 'visible' : 'hidden';
     }
 

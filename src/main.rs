@@ -58,7 +58,9 @@ const TABS: [(&str, &str); 6] = [
 ];
 
 fn main() {
-    let window = dioxus::desktop::WindowBuilder::new().with_title("AniTrack");
+    let window = dioxus::desktop::WindowBuilder::new()
+        .with_title("AniTrack")
+        .with_decorations(false);
     let window = match storage::window_size() {
         Some((width, height)) => {
             window.with_inner_size(dioxus::desktop::LogicalSize::new(width, height))
@@ -280,13 +282,33 @@ fn App() -> Element {
         .collect();
     rsx! {
         document::Style { "{CSS}" }
-        header { class: "header", div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" } div { class: "header-right", span { class: "sync-label", "{message}" } button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" } button { class: "primary", disabled: busy() || connecting() || sending()>0 || profile.read().is_none(), onclick: move |_| async move {
-            busy.set(true); message.set("Syncing your list…".into());
-            match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
-            owner.set(storage::library_owner());
-            pending.set(pending_edits(owner()));
-            busy.set(false);
-        }, if busy() { "Syncing…" } else { "Sync list" } } } }
+        header { class: "header",
+            onmousedown: move |event| {
+                if event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
+                    dioxus::desktop::window().drag();
+                }
+            },
+            ondoubleclick: move |_| dioxus::desktop::window().toggle_maximized(),
+            div { class: "brand", span { class: "brand-icon uppercase", "a" } "anitrack" }
+            div { class: "header-right",
+                onmousedown: move |event| event.stop_propagation(),
+                ondoubleclick: move |event| event.stop_propagation(),
+                span { class: "sync-label", title: "{message}", "{message}" }
+                button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" }
+                button { class: "primary",
+                    disabled: busy() || connecting() || sending()>0 || profile.read().is_none(),
+                    onclick: move |_| async move {
+                        busy.set(true); message.set("Syncing your list…".into());
+                        match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
+                        owner.set(storage::library_owner());
+                        pending.set(pending_edits(owner()));
+                        busy.set(false);
+                    },
+                    if busy() { "Syncing…" } else { "Sync list" }
+                }
+                button { class: "window-close", title: "Close", aria_label: "Close", onclick: |_| dioxus::desktop::window().close(), "×" }
+            }
+        }
         if let (Some(entry), Some(user)) = (editing(), owner()) {
             editor::EntryEditor {
                 previous: pending.read().iter().find(|e|e.id==entry.id).cloned(),

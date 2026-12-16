@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <link rel="stylesheet" href="../assets/main.css">
 <style>body { height: 300vh } .card { position: absolute; width: 180px }</style>
+<header class="header">AniTrack</header>
 <article class="card" tabindex="0">
   <div class="poster"></div>
   <div class="preview">
@@ -27,7 +28,7 @@ onload = async () => {
     card.focus({preventScroll:true});
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const r = preview.getBoundingClientRect();
-    if (getComputedStyle(preview).visibility !== "visible" || !r.width || r.left < 0 || r.right > width || r.top < 0 || r.bottom > height)
+    if (getComputedStyle(preview).visibility !== "visible" || !r.width || r.left < 0 || r.right > width || r.top < document.querySelector("header").getBoundingClientRect().bottom || r.bottom > height)
       errors.push('card at ' + [left,top] + ' preview bounds ' + [r.left,r.top,r.right,r.bottom]);
   }
   document.title = errors.length ? 'FAIL ' + errors.join('; ') : 'PASS';
