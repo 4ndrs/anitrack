@@ -333,45 +333,47 @@ fn App() -> Element {
                 close:move |_|catalog.set(None), added:add_to_library,show:view_list
             }
         }
-        main { class: "container",
-            if account_open() {
-                AccountPanel { profile, connecting, busy: busy() || sending()>0, full, message }
-            }
-            div { class: "page-head relative", div {
-                p { class: "eyebrow", "YOUR ANIME" }
-                h1 { "My list" }
-                p { class: "subtitle", role: "status",
-                    if needs_sync && !library.is_empty() {
-                        "Sync list to enable editing for this account."
-                    } else if pending_count > 0 {
-                        if sending()>0 { "Saving changes…" }
-                        else { span { class: "edit-status", "Saved locally · {pending_count} pending. Select Sync list to retry." } }
-                    } else { "Your anime, all in one place." }
+        div { class: "list-scroll",
+            main { class: "container",
+                if account_open() {
+                    AccountPanel { profile, connecting, busy: busy() || sending()>0, full, message }
                 }
-            }
-                button {class:"primary find-anime",disabled:busy() || connecting() || sending()>0,
-                    onclick:move |_|catalog.set(Some(Rc::new(if needs_sync {Default::default()} else {catalog::membership(&entries.peek().entries)}))),
-                    svg {view_box:"0 0 24 24",width:"18",height:"18",stroke:"currentColor",stroke_width:"2.3",fill:"none",stroke_linecap:"round",
-                        circle {cx:"10",cy:"10",r:"7"}
-                        path {d:"M15 15l6 6"}
+                div { class: "page-head relative", div {
+                    p { class: "eyebrow", "YOUR ANIME" }
+                    h1 { "My list" }
+                    p { class: "subtitle", role: "status",
+                        if needs_sync && !library.is_empty() {
+                            "Sync list to enable editing for this account."
+                        } else if pending_count > 0 {
+                            if sending()>0 { "Saving changes…" }
+                            else { span { class: "edit-status", "Saved locally · {pending_count} pending. Select Sync list to retry." } }
+                        } else { "Your anime, all in one place." }
                     }
-                    "Find anime"
                 }
-            }
-            nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
-            div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
-            if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
-                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, show_details, open_editor, editor_locked: locked || sending()>0 } } }
-                if visible.len() > limit() {
-                    button {
-                        class: "subtle my-8 mx-auto block",
-                        onvisible: move |event| {
-                            if event.is_intersecting().unwrap_or(false) {
-                                limit += BATCH;
-                            }
-                        },
-                        onclick: move |_| limit += BATCH,
-                        "Show more"
+                    button {class:"primary find-anime",disabled:busy() || connecting() || sending()>0,
+                        onclick:move |_|catalog.set(Some(Rc::new(if needs_sync {Default::default()} else {catalog::membership(&entries.peek().entries)}))),
+                        svg {view_box:"0 0 24 24",width:"18",height:"18",stroke:"currentColor",stroke_width:"2.3",fill:"none",stroke_linecap:"round",
+                            circle {cx:"10",cy:"10",r:"7"}
+                            path {d:"M15 15l6 6"}
+                        }
+                        "Find anime"
+                    }
+                }
+                nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
+                div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
+                if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
+                    div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, show_details, open_editor, editor_locked: locked || sending()>0 } } }
+                    if visible.len() > limit() {
+                        button {
+                            class: "subtle my-8 mx-auto block",
+                            onvisible: move |event| {
+                                if event.is_intersecting().unwrap_or(false) {
+                                    limit += BATCH;
+                                }
+                            },
+                            onclick: move |_| limit += BATCH,
+                            "Show more"
+                        }
                     }
                 }
             }

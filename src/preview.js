@@ -28,6 +28,9 @@
     }
     document.addEventListener('mouseover', enter);
     document.addEventListener('focusin', enter);
-    document.addEventListener('scroll', reposition);
+    // Element scroll events do not bubble. Listen only for the list, not dialog scrolls.
+    document.addEventListener('scroll', event => {
+        if (event.target.classList?.contains('list-scroll')) reposition();
+    }, true);
     window.addEventListener('resize', reposition);
 })();
