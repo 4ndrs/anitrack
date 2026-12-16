@@ -50,6 +50,7 @@ pub fn states() -> AppResult<Vec<State>> {
 
 #[derive(Default)]
 pub struct Changes {
+    pub fields: Vec<(i32, String)>,
     pub details: Vec<Entry>,
     pub updated: Vec<State>,
     pub removed: Vec<i32>,
@@ -61,7 +62,11 @@ pub fn apply(user_id: i64, changes: &Changes) -> AppResult<()> {
 
 fn apply_to(conn: &mut SqliteConnection, user_id: i64, changes: &Changes) -> AppResult<()> {
     conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        for (id,value) in &changes.fields {
+            put_fields(conn,*id,value)?;
+        }
         for id in &changes.removed {
+            diesel::sql_query("DELETE FROM editor_data WHERE id = ?").bind::<Integer,_>(*id).execute(conn)?;
             diesel::sql_query("DELETE FROM entries WHERE id = ?")
                 .bind::<Integer, _>(*id)
                 .execute(conn)?;
@@ -127,14 +132,37 @@ pub fn save_covers(entries: &[Entry]) -> AppResult<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Debug, QueryableByName)]
+#[derive(Clone, PartialEq, Debug, QueryableByName)]
 pub struct Edit {
+    #[diesel(sql_type = Nullable<Text>)]
+    pub patch: Option<String>,
     #[diesel(sql_type = BigInt)]
     pub user_id: i64,
     #[diesel(sql_type = Integer)]
     pub id: i32,
     #[diesel(sql_type = Integer)]
     pub progress: i32,
+}
+
+impl Edit {
+    pub fn values(&self) -> AppResult<serde_json::Map<String, serde_json::Value>> {
+        match &self.patch {
+            Some(data) => Ok(serde_json::from_str(data)?),
+            None => Ok(serde_json::Map::from_iter([(
+                "progress".into(),
+                self.progress.into(),
+            )])),
+        }
+    }
+
+    pub fn merge(
+        &mut self,
+        mut values: serde_json::Map<String, serde_json::Value>,
+    ) -> AppResult<()> {
+        values.extend(self.values()?);
+        self.patch = Some(serde_json::to_string(&values)?);
+        Ok(())
+    }
 }
 
 pub fn library_owner() -> Option<i64> {
@@ -175,11 +203,12 @@ fn queue_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
             return Err(diesel::result::Error::NotFound);
         }
         diesel::sql_query(
-            "INSERT OR REPLACE INTO pending_progress (user_id,id,progress) VALUES (?,?,?)",
+            "INSERT OR REPLACE INTO pending_progress (user_id,id,progress,patch) VALUES (?,?,?,?)",
         )
         .bind::<BigInt, _>(edit.user_id)
         .bind::<Integer, _>(edit.id)
         .bind::<Integer, _>(edit.progress)
+        .bind::<Nullable<Text>, _>(edit.patch.as_deref())
         .execute(conn)?;
         Ok(())
     })?;
@@ -192,17 +221,116 @@ pub fn acknowledge(edit: Edit) -> AppResult<()> {
 
 fn acknowledge_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
     // A newer click may have replaced this value while the request was in flight.
-    diesel::sql_query("DELETE FROM pending_progress WHERE user_id = ? AND id = ? AND progress = ?")
-        .bind::<BigInt, _>(edit.user_id)
-        .bind::<Integer, _>(edit.id)
-        .bind::<Integer, _>(edit.progress)
-        .execute(conn)?;
+    diesel::sql_query(
+        "DELETE FROM pending_progress WHERE user_id = ? AND id = ? AND progress = ? AND patch IS ?",
+    )
+    .bind::<BigInt, _>(edit.user_id)
+    .bind::<Integer, _>(edit.id)
+    .bind::<Integer, _>(edit.progress)
+    .bind::<Nullable<Text>, _>(edit.patch.as_deref())
+    .execute(conn)?;
+    Ok(())
+}
+
+pub fn editor_data(id: i32) -> AppResult<Option<String>> {
+    Ok(
+        diesel::sql_query("SELECT value FROM editor_data WHERE id = ?")
+            .bind::<Integer, _>(id)
+            .get_result::<Setting>(&mut connection()?)
+            .optional()?
+            .map(|s| s.value),
+    )
+}
+
+pub fn cache_fields(id: i32, value: &str) -> AppResult<()> {
+    put_fields(&mut connection()?, id, value)?;
+    Ok(())
+}
+
+fn put_fields(conn: &mut SqliteConnection, id: i32, value: &str) -> diesel::QueryResult<()> {
+    diesel::sql_query("INSERT INTO editor_data (id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value = excluded.value WHERE value != excluded.value")
+        .bind::<Integer,_>(id).bind::<Text,_>(value).execute(conn)?;
+    Ok(())
+}
+
+pub fn save_editor(edit: &Edit, status: &str, fields: &str) -> AppResult<()> {
+    connection()?.transaction::<_, Box<dyn Error + Send + Sync>, _>(|conn| {
+        queue_on(conn, edit.clone())?;
+        diesel::sql_query("UPDATE entries SET status = ? WHERE id = ?")
+            .bind::<Text, _>(status)
+            .bind::<Integer, _>(edit.id)
+            .execute(conn)?;
+        put_fields(conn, edit.id, fields)?;
+        Ok(())
+    })
+}
+
+pub fn forget(user: i64, id: i32) -> AppResult<()> {
+    connection()?.transaction::<_, diesel::result::Error, _>(|conn| {
+        diesel::sql_query("DELETE FROM pending_progress WHERE user_id = ? AND id = ?")
+            .bind::<BigInt, _>(user)
+            .bind::<Integer, _>(id)
+            .execute(conn)?;
+        diesel::sql_query("DELETE FROM entries WHERE id = ?")
+            .bind::<Integer, _>(id)
+            .execute(conn)?;
+        diesel::sql_query("DELETE FROM editor_data WHERE id = ?")
+            .bind::<Integer, _>(id)
+            .execute(conn)?;
+        Ok(())
+    })?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_fields_and_pending_notes_survive_progress_acknowledgement() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        let changes = Changes {
+            fields: vec![(1, r#"{"notes":"First watch"}"#.into())],
+            ..Default::default()
+        };
+        apply_to(conn, 7, &changes).unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',1,12,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let old = Edit {
+            user_id: 7,
+            id: 1,
+            progress: 2,
+            patch: None,
+        };
+        let new = Edit {
+            patch: Some(r#"{"notes":"new","progress":2}"#.into()),
+            ..old.clone()
+        };
+        queue_on(conn, new.clone()).unwrap();
+        acknowledge_on(conn, old).unwrap();
+        assert_eq!(
+            diesel::sql_query("SELECT * FROM pending_progress")
+                .get_result::<Edit>(conn)
+                .unwrap(),
+            new
+        );
+        assert_eq!(
+            diesel::sql_query("SELECT value FROM editor_data")
+                .get_result::<Setting>(conn)
+                .unwrap()
+                .value,
+            changes.fields[0].1
+        );
+        acknowledge_on(conn, new).unwrap();
+        assert!(
+            diesel::sql_query("SELECT * FROM pending_progress")
+                .load::<Edit>(conn)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn local_progress_and_latest_pending_value_are_atomic_and_account_scoped() {
@@ -213,23 +341,24 @@ mod tests {
             .execute(conn)
             .unwrap();
         let first = Edit {
+            patch: None,
             user_id: 7,
             id: 1,
             progress: 2,
         };
         let latest = Edit {
             progress: 3,
-            ..first
+            ..first.clone()
         };
-        queue_on(conn, first).unwrap();
-        queue_on(conn, latest).unwrap();
-        acknowledge_on(conn, first).unwrap();
+        queue_on(conn, first.clone()).unwrap();
+        queue_on(conn, latest.clone()).unwrap();
+        acknowledge_on(conn, first.clone()).unwrap();
         assert!(
             queue_on(
                 conn,
                 Edit {
                     user_id: 8,
-                    ..first
+                    ..first.clone()
                 }
             )
             .is_err()
@@ -239,7 +368,7 @@ mod tests {
                 conn,
                 Edit {
                     progress: 13,
-                    ..first
+                    ..first.clone()
                 }
             )
             .is_err()
@@ -249,7 +378,7 @@ mod tests {
                 conn,
                 Edit {
                     progress: -1,
-                    ..first
+                    ..first.clone()
                 }
             )
             .is_err()
@@ -266,17 +395,17 @@ mod tests {
                 .load::<Edit>(conn)
                 .unwrap()
         };
-        assert_eq!(pending(conn), [latest]);
-        acknowledge_on(conn, latest).unwrap();
+        assert_eq!(pending(conn), [latest.clone()]);
+        acknowledge_on(conn, latest.clone()).unwrap();
         assert!(pending(conn).is_empty());
 
-        queue_on(conn, latest).unwrap();
+        queue_on(conn, latest.clone()).unwrap();
         let cleared = Changes {
             removed: vec![1],
             ..Default::default()
         };
         apply_to(conn, 8, &cleared).unwrap();
-        assert_eq!(pending(conn), [latest]);
+        assert_eq!(pending(conn), [latest.clone()]);
         apply_to(conn, 7, &cleared).unwrap();
         assert!(pending(conn).is_empty());
     }

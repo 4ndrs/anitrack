@@ -1,4 +1,5 @@
 mod covers;
+mod editor;
 mod storage;
 mod sync;
 
@@ -107,9 +108,9 @@ fn App() -> Element {
                         .await;
                     let current = pending.peek().contains(&edit);
                     if current {
-                        match sync::send_edit(edit, &mut next).await {
+                        match sync::send_edit(edit.clone(), &mut next).await {
                             Ok(()) => pending.write().retain(|p| *p != edit),
-                            Err(e) => eprintln!("[sync] Episode update pending: {e}"),
+                            Err(e) => eprintln!("[sync] List update pending: {e}"),
                         }
                     }
                 }
@@ -117,6 +118,31 @@ fn App() -> Element {
             }
         },
     );
+    let mut editing = use_signal(|| None::<Rc<Entry>>);
+    let open_editor = use_callback(move |entry: Rc<Entry>| editing.set(Some(entry)));
+    let submit = use_callback(move |edit: storage::Edit| {
+        pending.with_mut(|edits| {
+            edits.retain(|p| p.id != edit.id);
+            edits.push(edit.clone());
+        });
+        sending += 1;
+        worker.send(edit);
+    });
+    let saved = use_callback(move |(edit, status): (storage::Edit, String)| {
+        if let Some(entry) = entries.write().entries.iter_mut().find(|e| e.id == edit.id) {
+            let item = Rc::make_mut(entry);
+            item.status = status;
+            item.progress = edit.progress;
+        }
+        editing.set(None);
+        submit.call(edit);
+    });
+    let removed = use_callback(move |id: i32| {
+        entries.write().entries.retain(|e| e.id != id);
+        pending.write().retain(|e| e.id != id);
+        editing.set(None);
+        message.set("Entry removed from AniList".into());
+    });
     let edit_progress = use_callback(move |(id, delta): (i32, i32)| {
         let Some(user_id) = *owner.peek() else {
             return;
@@ -138,22 +164,28 @@ fn App() -> Element {
         let Some(progress) = next_episode(entry.progress, entry.episodes, delta) else {
             return;
         };
-        let edit = storage::Edit {
+        let mut edit = storage::Edit {
+            patch: None,
             user_id,
             id,
             progress,
         };
-        if let Err(e) = storage::queue(edit) {
+        if let Some(previous) = pending
+            .peek()
+            .iter()
+            .find(|p| p.id == id && p.patch.is_some())
+        {
+            if let Err(e) = previous.values().and_then(|values| edit.merge(values)) {
+                message.set(format!("Could not merge pending edits: {e}"));
+                return;
+            }
+        }
+        if let Err(e) = storage::queue(edit.clone()) {
             message.set(format!("Could not save episode locally: {e}"));
             return;
         }
         Rc::make_mut(entry).progress = progress;
-        pending.with_mut(|edits| {
-            edits.retain(|p| p.id != id);
-            edits.push(edit);
-        });
-        sending += 1;
-        worker.send(edit);
+        submit.call(edit);
     });
     let needs_sync = owner().is_none()
         || profile()
@@ -180,6 +212,12 @@ fn App() -> Element {
             pending.set(pending_edits(owner()));
             busy.set(false);
         }, if busy() { "Syncing…" } else { "Sync list" } } } }
+        if let (Some(entry), Some(user)) = (editing(), owner()) {
+            editor::EntryEditor {
+                previous: pending.read().iter().find(|e|e.id==entry.id).cloned(),
+                entry, user, saved, removed, close: move |_|editing.set(None)
+            }
+        }
         main { class: "container",
             if account_open() {
                 AccountPanel { profile, connecting, busy: busy() || sending()>0, full, message }
@@ -189,9 +227,9 @@ fn App() -> Element {
                 h1 { "My list" }
                 p { class: "subtitle", role: "status",
                     if needs_sync && !library.is_empty() {
-                        "Sync list to enable episode editing for this account."
+                        "Sync list to enable editing for this account."
                     } else if pending_count > 0 {
-                        if sending()>0 { "Saving episode progress…" }
+                        if sending()>0 { "Saving changes…" }
                         else { span { class: "edit-status", "Saved locally · {pending_count} pending. Select Sync list to retry." } }
                     } else { "Your anime, all in one place." }
                 }
@@ -199,7 +237,7 @@ fn App() -> Element {
             nav { class: "tabs", for (key, label) in TABS { button { class: if selected == key { "tab active" } else { "tab" }, onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); }, "{label}" span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" } } } }
             div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
             if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
-                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress } } }
+                div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, open_editor, editor_locked: locked || sending()>0 } } }
                 if visible.len() > limit() {
                     button {
                         class: "subtle my-8 mx-auto block",
@@ -218,7 +256,14 @@ fn App() -> Element {
 }
 
 #[component]
-fn AnimeCard(entry: Rc<Entry>, locked: bool, pending: bool, edit: Callback<(i32, i32)>) -> Element {
+fn AnimeCard(
+    open_editor: Callback<Rc<Entry>>,
+    editor_locked: bool,
+    entry: Rc<Entry>,
+    locked: bool,
+    pending: bool,
+    edit: Callback<(i32, i32)>,
+) -> Element {
     let details: serde_json::Value = serde_json::from_str(&entry.details).unwrap_or_default();
     let year = details["seasonYear"]
         .as_i64()
@@ -245,6 +290,7 @@ fn AnimeCard(entry: Rc<Entry>, locked: bool, pending: bool, edit: Callback<(i32,
         .map(|n| n.to_string())
         .unwrap_or_else(|| "?".into());
     let id = entry.id;
+    let selected = entry.clone();
     rsx! {
         article { class: "card", tabindex: "0",
             div { class: "poster",
@@ -252,6 +298,11 @@ fn AnimeCard(entry: Rc<Entry>, locked: bool, pending: bool, edit: Callback<(i32,
                     img { loading: "lazy", src: "{src}", alt: "{entry.title}" }
                 } else {
                     div { class: "poster-placeholder", "No cover" }
+                }
+                button {class:"pencil",aria_label:"Edit {entry.title}",disabled:editor_locked,onclick:move |_|open_editor.call(selected.clone()),
+                    svg {view_box:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor",stroke_width:"2",stroke_linecap:"round",stroke_linejoin:"round",
+                        path {d:"M15 5l4 4M4 20l5-1L21 7a2.8 2.8 0 0 0-4-4L5 15z"}
+                    }
                 }
                 div { class: "episode-controls",
                     button {

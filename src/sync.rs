@@ -172,26 +172,95 @@ impl Api<'_> {
     }
 }
 
-const SAVE_PROGRESS: &str = r#"mutation ($id: Int!, $progress: Int!) {
-    SaveMediaListEntry(id: $id, progress: $progress) { id userId progress }
-}"#;
+const EDIT_FIELDS: &str = "notes repeat scoreRaw: score(format: POINT_100) startedAt { year month day } completedAt { year month day }";
 
-async fn upload(api: &mut Api<'_>, edit: storage::Edit) -> AppResult<()> {
-    let response = api
-        .send(
-            "episode progress",
-            json!({
-                "query": SAVE_PROGRESS, "variables": {"id":edit.id,"progress":edit.progress}
-            }),
-            0,
-        )
-        .await?;
+async fn account_request(user: i64, label: &str, body: Value) -> AppResult<Value> {
+    let account = Account::decode(credentials()?.get_password()?);
+    if account.user_id != Some(user) {
+        return Err("Sync the correct account first".into());
+    }
+    let client = Client::builder()
+        .user_agent("anitrack/0.1")
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let mut api = Api {
+        endpoint: API,
+        client: &client,
+        token: &account.token,
+        next: Instant::now(),
+        report: &mut |_| {},
+    };
+    api.send(label, body, 0).await
+}
+
+pub async fn editor_data(user: i64, id: i32) -> AppResult<Value> {
+    if let Some(data) = storage::editor_data(id)? {
+        return Ok(serde_json::from_str(&data)?);
+    }
+    // Libraries synced before the editor was added have no personal fields yet.
+    let query = format!("query ($id:Int!) {{ MediaList(id:$id) {{ userId {EDIT_FIELDS} }} }}");
+    let response = account_request(
+        user,
+        "entry details",
+        json!({"query":query,"variables":{"id":id}}),
+    )
+    .await?;
+    let mut data = response["data"]["MediaList"].clone();
+    if data["userId"] != user || data.get("notes").is_none() {
+        return Err("Missing list entry".into());
+    }
+    data.as_object_mut()
+        .ok_or("Missing list entry")?
+        .remove("userId");
+    storage::cache_fields(id, &data.to_string())?;
+    Ok(data)
+}
+
+pub async fn delete_entry(user: i64, id: i32) -> AppResult<()> {
+    let query = "mutation ($id: Int!) { DeleteMediaListEntry(id: $id) { deleted } }";
+    let result = account_request(
+        user,
+        "entry deletion",
+        json!({"query":query,"variables":{"id":id}}),
+    )
+    .await?;
+    if result["data"]["DeleteMediaListEntry"]["deleted"] != true {
+        return Err("AniList did not confirm deletion".into());
+    }
+    storage::forget(user, id)
+}
+
+fn mutation(edit: &storage::Edit) -> AppResult<Value> {
+    let mut variables = edit.values()?;
+    let mut defs = String::from("$id: Int!");
+    let mut args = String::from("id: $id");
+    for key in variables.keys() {
+        let ty = match key.as_str() {
+            "status" => "MediaListStatus",
+            "progress" | "scoreRaw" | "repeat" => "Int",
+            "notes" => "String",
+            "startedAt" | "completedAt" => "FuzzyDateInput",
+            _ => return Err("Unknown edit field".into()),
+        };
+        defs.push_str(&format!(", ${key}: {ty}"));
+        args.push_str(&format!(", {key}: ${key}"));
+    }
+    variables.insert("id".into(), json!(edit.id));
+    let query =
+        format!("mutation ({defs}) {{ SaveMediaListEntry({args}) {{ id userId progress }} }}");
+    Ok(json!({"query":query,"variables":variables}))
+}
+
+async fn upload(api: &mut Api<'_>, edit: &storage::Edit) -> AppResult<()> {
+    let body = mutation(edit)?;
+    let check_progress = body["variables"].get("progress").is_some();
+    let response = api.send("list edit", body, 0).await?;
     let saved = &response["data"]["SaveMediaListEntry"];
     if saved["id"] != edit.id
         || saved["userId"] != edit.user_id
-        || saved["progress"] != edit.progress
+        || (check_progress && saved["progress"] != edit.progress)
     {
-        return Err("AniList did not confirm the requested progress".into());
+        return Err("AniList did not confirm the requested edit".into());
     }
     Ok(())
 }
@@ -212,7 +281,7 @@ pub async fn send_edit(edit: storage::Edit, next: &mut Instant) -> AppResult<()>
         next: *next,
         report: &mut |_| {},
     };
-    let result = upload(&mut api, edit).await;
+    let result = upload(&mut api, &edit).await;
     *next = api.next;
     result?;
     storage::acknowledge(edit)
@@ -220,7 +289,7 @@ pub async fn send_edit(edit: storage::Edit, next: &mut Instant) -> AppResult<()>
 
 // Reconcile against the fetched snapshot before planning local writes. A response
 // lost after a successful mutation needs no second write.
-async fn retry_progress(
+async fn retry_edits(
     api: &mut Api<'_>,
     records: &mut HashMap<i32, Record>,
     edits: Vec<storage::Edit>,
@@ -231,9 +300,17 @@ async fn retry_progress(
             // Never recreate an entry removed on AniList.
             continue;
         };
-        if record.progress != edit.progress {
-            upload(api, edit).await?;
-            record.progress = edit.progress;
+        if edit.patch.is_some() || record.progress != edit.progress {
+            upload(api, &edit).await?;
+            for (key, value) in edit.values()? {
+                match key.as_str() {
+                    "progress" => record.progress = edit.progress,
+                    "status" => record.status = serde_json::from_value(value)?,
+                    _ => {
+                        record.fields.insert(key, value);
+                    }
+                }
+            }
         }
         confirm(edit)?;
     }
@@ -272,7 +349,7 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
             eprintln!("[sync] Could not update cached profile");
         }
     }
-    retry_progress(
+    retry_edits(
         &mut api,
         &mut records,
         storage::pending(user_id)?,
@@ -343,7 +420,7 @@ const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
     MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500, sort: MEDIA_ID) {
         user { id name }
         hasNextChunk
-        lists { entries { id mediaId status progress } }
+        lists { entries { id mediaId status progress EDIT_FIELDS } }
     }
 }"#;
 
@@ -378,6 +455,8 @@ struct Group {
 #[derive(serde::Deserialize, PartialEq, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Record {
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
     id: i32,
     media_id: i32,
     status: String,
@@ -390,7 +469,7 @@ async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<(HashMap<i32,
         let response = api
             .request(
                 &format!("list chunk {chunk} ({} titles checked)", records.len()),
-                json!({"query":INDEX,"variables":{"chunk":chunk,"userId":user_id}}),
+                json!({"query":INDEX.replace("EDIT_FIELDS",EDIT_FIELDS),"variables":{"chunk":chunk,"userId":user_id}}),
             )
             .await?;
         let collection: Collection =
@@ -425,6 +504,10 @@ fn plan(
     full: bool,
 ) -> (storage::Changes, Vec<Record>) {
     let mut changes = storage::Changes::default();
+    changes.fields = records
+        .values()
+        .map(|r| (r.id, Value::Object(r.fields.clone()).to_string()))
+        .collect();
     for state in local {
         if !records.contains_key(&state.id) {
             changes.removed.push(state.id);
@@ -488,6 +571,33 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn queued_notes_merge_with_progress_in_both_orders() {
+        let mut note = storage::Edit {
+            user_id: 1,
+            id: 2,
+            progress: 3,
+            patch: Some(json!({"notes":"A new note"}).to_string()),
+        };
+        let body = mutation(&note).unwrap();
+        assert_eq!(body["variables"], json!({"id":2,"notes":"A new note"}));
+        let query = body["query"].as_str().unwrap();
+        assert!(query.contains("notes: $notes"));
+        assert!(!query.contains("A new note"));
+        let mut progress = storage::Edit {
+            patch: None,
+            ..note.clone()
+        };
+        note.merge(progress.values().unwrap()).unwrap();
+        assert_eq!(mutation(&note).unwrap()["variables"]["progress"], 3);
+        progress.progress = 4;
+        progress.merge(note.values().unwrap()).unwrap();
+        assert_eq!(
+            mutation(&progress).unwrap()["variables"],
+            json!({"id":2,"notes":"A new note","progress":4})
+        );
+    }
+
+    #[test]
     fn failed_progress_is_retried_without_changing_other_fields() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -527,6 +637,7 @@ mod tests {
             .block_on(async {
                 let client = Client::builder().no_proxy().build().unwrap();
                 let edit = storage::Edit {
+                    patch: None,
                     user_id: 4,
                     id: 17,
                     progress: 6,
@@ -534,6 +645,7 @@ mod tests {
                 let mut records = HashMap::from([(
                     17,
                     Record {
+                        fields: Default::default(),
                         id: 17,
                         media_id: 93,
                         status: "CURRENT".into(),
@@ -549,7 +661,7 @@ mod tests {
                 };
                 let mut confirmed = vec![];
                 assert!(
-                    retry_progress(&mut api, &mut records, vec![edit], |e| {
+                    retry_edits(&mut api, &mut records, vec![edit.clone()], |e| {
                         confirmed.push(e);
                         Ok(())
                     })
@@ -559,16 +671,16 @@ mod tests {
                 assert!(confirmed.is_empty());
                 assert_eq!(records[&17].progress, 5);
                 api.next = Instant::now();
-                retry_progress(&mut api, &mut records, vec![edit], |e| {
+                retry_edits(&mut api, &mut records, vec![edit.clone()], |e| {
                     confirmed.push(e);
                     Ok(())
                 })
                 .await
                 .unwrap();
-                assert_eq!(confirmed, [edit]);
+                assert_eq!(confirmed, [edit.clone()]);
                 assert_eq!(records[&17].progress, 6);
                 // After a lost response, an already matching snapshot needs no network call.
-                retry_progress(&mut api, &mut records, vec![edit], |_| Ok(()))
+                retry_edits(&mut api, &mut records, vec![edit.clone()], |_| Ok(()))
                     .await
                     .unwrap();
             });
@@ -642,6 +754,7 @@ mod tests {
                 (
                     id,
                     Record {
+                        fields: Default::default(),
                         id,
                         media_id: id + 10,
                         status: "CURRENT".into(),

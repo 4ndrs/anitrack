@@ -6,6 +6,7 @@ AniList library and keeps the last synced list and covers available offline.
 ## Where to work
 
 - `src/main.rs` contains the Dioxus UI, search, and status tabs.
+- `src/editor.rs` contains the list entry dialog and field validation.
 - `src/sync.rs` handles credentials, AniList GraphQL requests, and cover downloads.
 - `src/storage.rs` handles SQLite through Diesel. Add schema changes as new
   migrations under `migrations/` so existing installations can upgrade.
@@ -14,8 +15,9 @@ AniList library and keeps the last synced list and covers available offline.
 
 ## Keep these behaviors intact
 
-- List refreshes are manual. Only episode progress edits write to AniList.
-  Save edits locally first and retry pending counts for the same account on sync.
+- List refreshes are manual. Episode buttons and editor saves send changed fields to AniList.
+  Save locally first and retry pending edits for the same account on sync.
+  Deletion requires confirmation and a successful online response.
 - Keep the cached list usable when offline or when a list request fails.
   Fetch all pages successfully before replacing the list.
 - Store tokens only in the OS credential store. Keep them out of logs,

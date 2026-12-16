@@ -1,6 +1,6 @@
 # AniTrack
 
-A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. Episode progress edits are sent to AniList.
+A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. List edits are sent to AniList.
 
 ## Run
 
@@ -24,7 +24,7 @@ The token is stored in the OS credential store. The SQLite database is stored in
 ## Incremental sync
 
 **Sync list** compares a compact snapshot of AniList entry IDs, statuses and
-episode counts with SQLite. It loads catalog details for new titles in batches
+episode counts with SQLite. The same requests cache notes, scores, dates and rewatch counts. It loads catalog details for new titles in batches
 of 50 and retries missing covers. Custom-list duplicates count once. Removals
 are applied only after every chunk and required details request succeeds.
 
@@ -44,3 +44,17 @@ fails, select **Sync list** to retry. The latest local count takes precedence
 over edits made elsewhere while it was pending. Pending edits survive restarts
 and belong to the account that made them. AniTrack never recreates deleted
 AniList entries.
+
+## Entry editor
+
+Hover over a cover and select the pencil to edit status, episode progress,
+score (0–10 in tenths), start and finish dates, total rewatches and multiline
+notes. Save queues only changed fields. Cancel discards the draft.
+
+Sync once to cache all existing notes and other personal fields for offline
+editing. Before that first sync, opening an entry fetches its missing fields
+from AniList. Notes are stored in the local SQLite database. Failed saves
+remain queued for **Sync list**, alongside any pending episode change.
+
+**Delete** requires confirmation and an online connection. It removes the
+entry from AniList and then clears its local data and pending edits.
