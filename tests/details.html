@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../assets/main.css">
+<dialog class="details">
+  <div class="details-pane">
+    <div class="details-bar"><span>Anime details</span><button>Close</button></div>
+    <div class="details-scroll" tabindex="0"><div style="height:200vh">Synopsis</div></div>
+  </div>
+</dialog>
+<script>
+// Slow the slide so WebKit has time to focus Close and paint intermediate frames.
+onload = () => {
+  const dialog = document.querySelector('dialog');
+  const pane = document.querySelector('.details-pane');
+  const content = document.querySelector('.details-scroll');
+  pane.style.animationTimingFunction = 'linear';
+  pane.style.animationDuration = '1s';
+  dialog.showModal();
+  setTimeout(() => {
+    const visible = dialog.getBoundingClientRect().right - pane.getBoundingClientRect().left;
+    content.scrollTop = 100;
+    document.title = visible > 0 && visible < pane.offsetWidth - 5 && content.scrollTop === 100
+      ? 'PASS' : 'FAIL: visible width ' + visible + ', dialog scroll ' + dialog.scrollLeft;
+  }, 400);
+};
+</script>

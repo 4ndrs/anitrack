@@ -1046,7 +1046,7 @@ body:has(.details[open]) .preview {
   border: 0;
   background: transparent;
   color: #adc0d2;
-  overflow: hidden;
+  overflow: clip;
 }
 .details::backdrop {
   background: #020811bf;

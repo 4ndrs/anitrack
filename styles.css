@@ -107,7 +107,7 @@ body:has(dialog[open]) .list-scroll{overflow:hidden}
 .cover-details:focus-visible{outline:2px solid #68caff;outline-offset:-3px}
 .progress{pointer-events:none}
 body:has(.details[open]) .preview{display:none}
-.details{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:#adc0d2;overflow:hidden}
+.details{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:transparent;color:#adc0d2;overflow:clip}
 .details::backdrop{background:#020811bf;animation:details-dim .2s ease-out}
 .details-pane{margin-left:auto;width:min(470px,94vw);height:100%;background:#101b29;box-shadow:-16px 0 56px #02081166;display:flex;flex-direction:column;animation:details-in .24s ease-out}
 .details.leaving .details-pane{animation:details-out .19s ease-in forwards}
