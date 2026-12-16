@@ -1,3 +1,4 @@
+mod covers;
 mod storage;
 mod sync;
 
@@ -7,12 +8,26 @@ use storage::Entry;
 
 const BATCH: usize = 48;
 
-fn load_library() -> Vec<Rc<Entry>> {
-    storage::load()
+struct Library {
+    entries: Vec<Rc<Entry>>,
+    covers: covers::Covers,
+}
+
+fn load_library() -> Library {
+    let mut covers = covers::Covers::default();
+    let entries = storage::load()
         .unwrap_or_default()
         .into_iter()
-        .map(Rc::new)
-        .collect()
+        .map(|mut entry| {
+            // The UI only needs the local URL. Keep the remote URL in SQLite for sync.
+            entry.cover_url = entry
+                .cover_data
+                .take()
+                .map(|data| covers.insert(entry.id, data));
+            Rc::new(entry)
+        })
+        .collect();
+    Library { entries, covers }
 }
 
 const CSS: Asset = asset!("/assets/main.css");
@@ -49,6 +64,12 @@ fn main() {
 #[component]
 fn App() -> Element {
     let mut entries = use_signal(load_library);
+    dioxus::desktop::use_asset_handler("covers", move |request, responder| {
+        let data = entries.peek().covers.get(request.uri().path());
+        tokio::task::spawn_blocking(move || {
+            responder.respond(covers::response(data.as_deref()));
+        });
+    });
     let mut limit = use_signal(|| BATCH);
     let mut tab = use_signal(|| "CURRENT".to_string());
     let mut search = use_signal(String::new);
@@ -60,7 +81,8 @@ fn App() -> Element {
     let mut connect = use_signal(|| !sync::has_token());
     let selected = tab();
     let query = search().to_lowercase();
-    let library = entries.read();
+    let snapshot = entries.read();
+    let library = &snapshot.entries;
     let visible: Vec<_> = library
         .iter()
         .filter(|e| {
@@ -131,7 +153,7 @@ fn AnimeCard(entry: Rc<Entry>) -> Element {
         .episodes
         .map(|n| n.to_string())
         .unwrap_or_else(|| "?".into());
-    rsx! { article { class: "card", tabindex: "0", div { class: "poster", if let Some(src) = entry.cover_data.as_deref() { img { loading: "lazy", src: "{src}", alt: "{entry.title}" } } else { div { class: "poster-placeholder", "No cover" } } span { class: "progress", "{entry.progress} / {total}" } } h2 { "{entry.title}" }
+    rsx! { article { class: "card", tabindex: "0", div { class: "poster", if let Some(src) = entry.cover_url.as_deref() { img { loading: "lazy", src: "{src}", alt: "{entry.title}" } } else { div { class: "poster-placeholder", "No cover" } } span { class: "progress", "{entry.progress} / {total}" } } h2 { "{entry.title}" }
         div { class: "preview", div { class: "preview-top", span { "{season} {year}" } span { class: "score", "{score}" } } p { "{format}  •  {total} episodes" } div { class: "genres", for genre in genres { span { "{genre}" } } } }
     } }
 }
