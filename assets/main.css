@@ -393,38 +393,11 @@ h1 {
   margin: 10px 0 0;
   font-weight: 700;
 }
-.card:hover h2,.card:focus h2 {
+.card:hover h2,.card:focus-within h2 {
   color: #3db4f2;
-}
-.preview {
-  display: none;
-  position: fixed;
-  visibility: hidden;
-  pointer-events: none;
-  z-index: 2;
-  width: 290px;
-  background: #151f2e;
-  border-radius: 6px;
-  padding: 22px;
-  box-shadow: 0 8px 30px #060d2255;
-}
-.card:hover .preview,.card:focus .preview {
-  display: block;
-}
-.preview-top {
-  display: flex;
-  justify-content: space-between;
-  color: #adc0d2;
-  font-weight: 700;
-  text-transform: capitalize;
 }
 .score {
   color: #7bd555;
-}
-.preview p {
-  font-size: 13px;
-  margin: 24px 0;
-  color: #8ba0b2;
 }
 .genres {
   display: flex;
@@ -487,9 +460,6 @@ h1 {
   .grid {
     grid-template-columns: repeat(auto-fill,minmax(130px,1fr));
     gap: 25px 16px;
-  }
-  .preview {
-    display: none !important;
   }
   .connect-row {
     flex-wrap: wrap;
@@ -1030,9 +1000,6 @@ body:has(dialog[open]) .list-scroll {
 }
 .progress {
   pointer-events: none;
-}
-body:has(.details[open]) .preview {
-  display: none;
 }
 .details {
   position: fixed;

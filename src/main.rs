@@ -148,9 +148,6 @@ fn use_window_size() {
 
 #[component]
 fn App() -> Element {
-    use_effect(|| {
-        document::eval(include_str!("preview.js"));
-    });
     use_window_size();
     let mut entries = use_signal(load_library);
     dioxus::desktop::use_asset_handler("covers", move |request, responder| {
@@ -404,27 +401,6 @@ fn AnimeCard(
     pending: bool,
     edit: Callback<(i32, i32)>,
 ) -> Element {
-    let details: serde_json::Value = serde_json::from_str(&entry.details).unwrap_or_default();
-    let year = details["seasonYear"]
-        .as_i64()
-        .map(|x| x.to_string())
-        .unwrap_or_else(|| "TBA".into());
-    let season = details["season"].as_str().unwrap_or("").to_lowercase();
-    let score = details["averageScore"]
-        .as_i64()
-        .map(|x| format!("◉ {x}%"))
-        .unwrap_or_default();
-    let format = details["format"]
-        .as_str()
-        .unwrap_or("Anime")
-        .replace('_', " ");
-    let genres: Vec<String> = details["genres"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|x| x.as_str().map(str::to_string))
-        .take(3)
-        .collect();
     let total = entry
         .episodes
         .map(|n| n.to_string())
@@ -433,7 +409,7 @@ fn AnimeCard(
     let selected = entry.clone();
     let viewed = entry.clone();
     rsx! {
-        article { class: "card", tabindex: "0",
+        article { class: "card",
             div { class: "poster",
                 button { class: "cover-details", aria_label: "View details for {entry.title}",
                     aria_haspopup: "dialog", onclick: move |_| show_details.call(viewed.clone()),
@@ -467,7 +443,6 @@ fn AnimeCard(
                 }
             }
             h2 { "{entry.title}" }
-        div { class: "preview", div { class: "preview-top", span { "{season} {year}" } span { class: "score", "{score}" } } p { "{format}  •  {total} episodes" } div { class: "genres", for genre in genres { span { "{genre}" } } } }
     } }
 }
 
