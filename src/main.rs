@@ -523,7 +523,7 @@ fn App() -> Element {
         }
         div { class: "list-scroll", "inert": blocked.then_some(""),
             main { class: "container",
-                div { class: "page-head relative", div {
+                div { class: "page-head", div {
                     p { class: "eyebrow", "YOUR ANIME" }
                     h1 { "My list" }
                     p { class: "subtitle", role: "status",
@@ -535,23 +535,25 @@ fn App() -> Element {
                         } else { "Your anime, all in one place." }
                     }
                 }
+                }
+                div { class: "status-bar",
                     button {class:"primary find-anime",disabled:busy() || connecting() || sending()>0,
-                        onclick:open_catalog,
+                        onclick:open_catalog, aria_label:"Find anime", title:"Find anime",
                         svg {view_box:"0 0 24 24",width:"18",height:"18",stroke:"currentColor",stroke_width:"2.3",fill:"none",stroke_linecap:"round",
                             circle {cx:"10",cy:"10",r:"7"}
                             path {d:"M15 15l6 6"}
                         }
-                        "Find anime"
+                        span { "Find anime" }
                     }
-                }
-                nav { class: "tabs",
-                    onmounted: |_| { document::eval(include_str!("status_tabs.js")); },
-                    for (key, label) in TABS {
-                        button {
-                            class: if selected == key { "tab active" } else { "tab" },
-                            onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); },
-                            "{label}"
-                            span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" }
+                    nav { class: "tabs",
+                        onmounted: |_| { document::eval(include_str!("status_tabs.js")); },
+                        for (key, label) in TABS {
+                            button {
+                                class: if selected == key { "tab active" } else { "tab" },
+                                onclick: move |_| { limit.set(BATCH); tab.set(key.to_string()); },
+                                "{label}"
+                                span { class: "count", "{library.iter().filter(|e| e.status == key).count()}" }
+                            }
                         }
                     }
                 }

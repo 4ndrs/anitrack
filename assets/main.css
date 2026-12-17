@@ -164,9 +164,6 @@
   .visible {
     visibility: visible;
   }
-  .relative {
-    position: relative;
-  }
   .static {
     position: static;
   }
@@ -307,14 +304,11 @@ h1 {
   color: #71869b;
 }
 .tabs {
-  position: sticky;
-  top: 0;
-  z-index: 3;
+  position: relative;
   background: #0b1622;
   display: flex;
   gap: 30px;
   overflow: auto;
-  border-bottom: 1px solid #253344;
 }
 .tab {
   background: none;
@@ -857,17 +851,52 @@ form.editor-body {
   }
 }
 .page-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
+  padding-right: 165px;
+}
+.status-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #0b1622;
+  border-bottom: 1px solid #253344;
 }
 .find-anime {
-  display: inline-flex;
+  position: absolute;
+  right: 0;
+  top: calc(50% - 2px);
+  transform: translateY(-50%);
+  z-index: 1;
+  display: flex;
   align-items: center;
+  justify-content: center;
   gap: 9px;
   padding: 12px 18px;
+  white-space: nowrap;
+  transition: padding 220ms ease,gap 220ms ease,border-radius 220ms ease;
+}
+.find-anime span {
+  overflow: hidden;
+  max-width: 7em;
+  line-height: 1.5em;
+  transition: max-width 220ms ease,line-height 220ms ease,opacity 140ms ease;
+}
+.status-bar[data-compact] {
+  padding-right: 54px;
+}
+.status-bar[data-compact] .find-anime {
+  gap: 0;
+  padding: 12px;
+  border-radius: 21px;
+}
+.status-bar[data-compact] .find-anime span {
+  max-width: 0;
+  line-height: 18px;
+  opacity: 0;
+}
+@media (prefers-reduced-motion:reduce) {
+  .find-anime,.find-anime span {
+    transition: none;
+  }
 }
 .find-anime:hover:enabled,.catalog .primary:hover:enabled {
   background: #80d2ff;

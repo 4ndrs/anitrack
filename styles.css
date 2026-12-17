@@ -1,6 +1,6 @@
 @import "tailwindcss" source(none);
 @source "./src/**/*.rs";
-:root{--header-height:72px;font-family:Inter,system-ui,sans-serif;color:#9fadbd;background:#0b1622;font-size:15px}*{box-sizing:border-box}body{margin:0;overflow:hidden}button,input{font:inherit}button{cursor:pointer;border:0}button:disabled{opacity:.55;cursor:wait}.header{position:sticky;top:0;z-index:3;user-select:none;-webkit-user-select:none;height:var(--header-height);background:#151f2e;display:flex;align-items:center;justify-content:space-between;padding:0 16px 0 6%;gap:20px}.brand{color:#e2ebf5;font-weight:800;font-size:23px;display:flex;align-items:center;gap:10px;letter-spacing:-.7px}.brand-icon svg{display:block;width:34px;height:34px;pointer-events:none}.header-right{display:flex;align-items:center;gap:16px}.sync-label,.hint{font-size:12px;color:#71869b}.primary,.subtle{padding:10px 15px;border-radius:5px;font-weight:700}.primary{color:#0b1622;background:#3db4f2}.subtle{background:#202d3d;color:#b5c5d5}.container{max-width:1450px;padding:60px 48px;margin:auto}.page-head{margin-bottom:30px}.eyebrow{font-size:11px;letter-spacing:2px;color:#3db4f2;font-weight:800}h1{font-size:36px;color:#c9d7e3;margin:10px 0}.subtitle{margin:0;color:#71869b}.tabs{position:sticky;top:0;z-index:3;background:#0b1622;display:flex;gap:30px;overflow:auto;border-bottom:1px solid #253344}.tab{background:none;color:#71869b;font-weight:700;padding:17px 0;white-space:nowrap;border-bottom:3px solid transparent}.tab.active{color:#3db4f2;border-color:currentColor}
+:root{--header-height:72px;font-family:Inter,system-ui,sans-serif;color:#9fadbd;background:#0b1622;font-size:15px}*{box-sizing:border-box}body{margin:0;overflow:hidden}button,input{font:inherit}button{cursor:pointer;border:0}button:disabled{opacity:.55;cursor:wait}.header{position:sticky;top:0;z-index:3;user-select:none;-webkit-user-select:none;height:var(--header-height);background:#151f2e;display:flex;align-items:center;justify-content:space-between;padding:0 16px 0 6%;gap:20px}.brand{color:#e2ebf5;font-weight:800;font-size:23px;display:flex;align-items:center;gap:10px;letter-spacing:-.7px}.brand-icon svg{display:block;width:34px;height:34px;pointer-events:none}.header-right{display:flex;align-items:center;gap:16px}.sync-label,.hint{font-size:12px;color:#71869b}.primary,.subtle{padding:10px 15px;border-radius:5px;font-weight:700}.primary{color:#0b1622;background:#3db4f2}.subtle{background:#202d3d;color:#b5c5d5}.container{max-width:1450px;padding:60px 48px;margin:auto}.page-head{margin-bottom:30px}.eyebrow{font-size:11px;letter-spacing:2px;color:#3db4f2;font-weight:800}h1{font-size:36px;color:#c9d7e3;margin:10px 0}.subtitle{margin:0;color:#71869b}.tabs{position:relative;background:#0b1622;display:flex;gap:30px;overflow:auto}.tab{background:none;color:#71869b;font-weight:700;padding:17px 0;white-space:nowrap;border-bottom:3px solid transparent}.tab.active{color:#3db4f2;border-color:currentColor}
 .tabs[data-ready] .tab.active{border-color:transparent}
 .tabs[data-ready]::after{
   content:"";position:absolute;left:0;bottom:0;height:3px;background:#3db4f2;
@@ -82,8 +82,21 @@ form.editor-body{display:flex;flex-direction:column;flex:1}
 .editor-actions .danger{padding:10px 16px;border-radius:5px;background:#ff879b;color:#151f2e;font-weight:700}
 @media(max-width:620px){.editor-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.editor-body{padding:34px 18px 20px}.editor-hero{padding-left:18px;gap:14px}.editor-cover{width:65px}.editor-hero h2{font-size:17px}}
 
-.page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.find-anime{display:inline-flex;align-items:center;gap:9px;padding:12px 18px}
+.page-head{padding-right:165px}
+.status-bar{position:sticky;top:0;z-index:3;background:#0b1622;border-bottom:1px solid #253344}
+.find-anime{
+  position:absolute;right:0;top:calc(50% - 2px);transform:translateY(-50%);z-index:1;
+  display:flex;align-items:center;justify-content:center;gap:9px;padding:12px 18px;white-space:nowrap;
+  transition:padding 220ms ease,gap 220ms ease,border-radius 220ms ease
+}
+.find-anime span{
+  overflow:hidden;max-width:7em;line-height:1.5em;
+  transition:max-width 220ms ease,line-height 220ms ease,opacity 140ms ease
+}
+.status-bar[data-compact]{padding-right:54px}
+.status-bar[data-compact] .find-anime{gap:0;padding:12px;border-radius:21px}
+.status-bar[data-compact] .find-anime span{max-width:0;line-height:18px;opacity:0}
+@media(prefers-reduced-motion:reduce){.find-anime,.find-anime span{transition:none}}
 .find-anime:hover:enabled,.catalog .primary:hover:enabled{background:#80d2ff}
 .catalog{color-scheme:dark;position:fixed;inset:0;display:flex;flex-direction:column;color:#c9d7e3;background:#151f2e;overscroll-behavior:contain}
 .catalog-backdrop{position:fixed;inset:var(--header-height) 0 0;background:#020811c9;z-index:10}

@@ -1,5 +1,27 @@
 (() => {
     const tabs = document.querySelector(".tabs");
+    const bar = tabs.parentElement;
+    const list = bar.closest(".list-scroll");
+    const heading = list.querySelector(".page-head");
+    const find = bar.querySelector(".find-anime");
+
+    function positionFind() {
+        const head = heading.getBoundingClientRect();
+        const row = bar.getBoundingClientRect();
+        const center = head.top + head.height / 2;
+        const pinned = list.getBoundingClientRect().top + tabs.getBoundingClientRect().height / 2 - 1.5;
+        bar.toggleAttribute("data-compact", center <= pinned);
+        // Follow the heading until the button reaches the center of the sticky tab text.
+        find.style.top = Math.max(center, pinned) - row.top + "px";
+    }
+
+    list.addEventListener("scroll", positionFind, { passive: true });
+    const layout = new ResizeObserver(positionFind);
+    layout.observe(heading);
+    layout.observe(bar);
+    layout.observe(list);
+    positionFind();
+
     function positionUnderline() {
         const active = tabs.querySelector(".tab.active");
         if (!active) return;
