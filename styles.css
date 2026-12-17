@@ -72,7 +72,12 @@ body:has(dialog[open]) .list-scroll{overflow:hidden}
 .editor-body input,.editor-body select,.editor-body textarea{width:100%;min-width:0;background:#0b1622;border:1px solid transparent;border-radius:5px;padding:10px 12px;color:#d9e6f4;font:inherit;line-height:1.5}
 .editor-body input,.editor-body select{height:43px}
 .editor-body :is(input,select,textarea):focus{outline:2px solid #3db4f2}
-form.editor-body{display:flex;flex-direction:column;flex:1}
+.editor-placeholder{border-radius:5px;background:#243449}
+.entry-editor .placeholder-title{width:45%;height:25px}
+.placeholder-field{margin-top:29px;height:43px}
+.editor-loading .editor-notes{min-height:108px}
+.placeholder-button{width:88px;height:42px}
+form.editor-body,.editor-loading{display:flex;flex-direction:column;flex:1}
 .editor-notes{margin:22px 0;flex:1}
 .editor-notes textarea{flex:1;resize:vertical;min-height:108px}
 .editor-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px}

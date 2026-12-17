@@ -286,8 +286,31 @@ fn EditorWindow() -> Element {
     });
     let finish = use_callback(move |outcome| {
         if session.write().take().is_some() {
-            desktop::window().set_visible(false);
-            let _ = outcomes.unbounded_send(outcome);
+            let outcomes = outcomes.clone();
+            spawn(async move {
+                // A hidden WebView may suspend rendering and retain the previous title.
+                // Give the idle view a paint opportunity before releasing the editor.
+                let window = desktop::window();
+                if window.is_visible() && !matches!(outcome, Outcome::Quit) {
+                    let paint = document::eval(
+                        r#"
+                        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+                        for (let i = 0; i < 6; i++) {
+                            await frame();
+                            if (document.querySelector('.editor-idle')) {
+                                await frame();
+                                break;
+                            }
+                        }
+                        "#,
+                    );
+                    // Minimized windows may stop receiving animation frames.
+                    let _ =
+                        tokio::time::timeout(std::time::Duration::from_millis(120), paint).await;
+                }
+                window.set_visible(false);
+                let _ = outcomes.unbounded_send(outcome);
+            });
         }
     });
     let request = use_callback(move |intent| {
@@ -382,6 +405,31 @@ fn EditorWindow() -> Element {
             if working() {
                 div {class:"editor-shade",p {role:"status","Removing entry…"}}
             }
+        } else {
+            div {class:"entry-editor editor-idle", aria_hidden:"true",
+                div {class:"editor-hero",
+                    div {class:"editor-cover editor-placeholder"}
+                    div {class:"editor-placeholder placeholder-title"}
+                }
+                {loading_fields()}
+            }
+        }
+    }
+}
+
+fn loading_fields() -> Element {
+    rsx! {
+        div {class:"editor-body editor-loading", role:"status", aria_label:"Loading entry",
+            div {class:"editor-fields",
+                for _ in 0..6 {
+                    div {class:"editor-placeholder placeholder-field"}
+                }
+            }
+            div {class:"editor-notes editor-placeholder"}
+            div {class:"editor-actions",
+                div {class:"editor-placeholder placeholder-button"}
+                div {class:"editor-placeholder placeholder-button"}
+            }
         }
     }
 }
@@ -407,7 +455,7 @@ fn Fields(
     });
     rsx! {
         match &*fields.read() {
-            None=>rsx!{p {class:"editor-body","Loading entry…"}},
+            None=>loading_fields(),
             Some(Err(msg))=>rsx!{div {class:"editor-body",p {"{msg}"} button {class:"subtle",onclick:move |_|fields.restart(),"Retry"}}},
             Some(Ok(data))=>rsx!{EditForm {entry, user, previous, data:data.clone(),finish,request,dirty}}
         }

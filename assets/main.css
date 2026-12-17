@@ -794,7 +794,26 @@ body:has(dialog[open]) .list-scroll {
 .editor-body :is(input,select,textarea):focus {
   outline: 2px solid #3db4f2;
 }
-form.editor-body {
+.editor-placeholder {
+  border-radius: 5px;
+  background: #243449;
+}
+.entry-editor .placeholder-title {
+  width: 45%;
+  height: 25px;
+}
+.placeholder-field {
+  margin-top: 29px;
+  height: 43px;
+}
+.editor-loading .editor-notes {
+  min-height: 108px;
+}
+.placeholder-button {
+  width: 88px;
+  height: 42px;
+}
+form.editor-body,.editor-loading {
   display: flex;
   flex-direction: column;
   flex: 1;
