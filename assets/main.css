@@ -394,7 +394,7 @@ h1 {
   font-weight: 700;
 }
 .card:hover h2,.card:focus-within h2 {
-  color: #3db4f2;
+  color: var(--accent,#3db4f2);
 }
 .score {
   color: #7bd555;
@@ -506,6 +506,18 @@ body:has(dialog[open]) .list-scroll {
   accent-color: #3db4f2;
   margin: 0;
 }
+@supports (color:hsl(from red h s 76%)) {
+  .card,.details-pane {
+    --accent: hsl(from var(--cover-color) h s 76%);
+    --accent-fill: hsl(from var(--cover-color) h s 80%);
+  }
+}
+.details-pane .eyebrow {
+  color: var(--accent,#3db4f2);
+}
+.details-pane .genres span {
+  background: var(--accent-fill,#3db4f2);
+}
 .episode-controls {
   position: absolute;
   bottom: 40px;
@@ -528,13 +540,13 @@ body:has(dialog[open]) .list-scroll {
   height: 36px;
   padding: 0;
   border-radius: 50%;
-  background: #3db4f2;
+  background: var(--accent-fill,#3db4f2);
   color: #0b1622;
   font: 600 24px/1 system-ui;
   box-shadow: 0 2px 8px #060d2270;
 }
 .episode-controls button:hover:enabled {
-  background: #80d2ff;
+  filter: brightness(1.15);
 }
 .episode-controls button:focus-visible {
   outline: 2px solid white;
@@ -558,7 +570,7 @@ body:has(dialog[open]) .list-scroll {
   width: 34px;
   height: 34px;
   color: #0b1622;
-  background: #3db4f2;
+  background: var(--accent-fill,#3db4f2);
   border-radius: 50%;
   box-shadow: 0 2px 8px #060d2270;
   transition: opacity .12s;
@@ -568,7 +580,7 @@ body:has(dialog[open]) .list-scroll {
   pointer-events: none;
 }
 .pencil:enabled:hover {
-  background: #80d2ff;
+  filter: brightness(1.15);
 }
 .entry-editor {
   color-scheme: dark;
@@ -995,7 +1007,7 @@ body:has(dialog[open]) .list-scroll {
   background: transparent;
 }
 .cover-details:focus-visible {
-  outline: 2px solid #68caff;
+  outline: 2px solid var(--accent,#68caff);
   outline-offset: -3px;
 }
 .progress {
@@ -1090,7 +1102,7 @@ body:has(dialog[open]) .list-scroll {
   box-shadow: 0 6px 20px #0004;
 }
 .details-intro h2 {
-  color: #eef6ff;
+  color: var(--accent,#eef6ff);
   font-size: 24px;
   line-height: 1.2;
   font-weight: 700;
@@ -1099,7 +1111,7 @@ body:has(dialog[open]) .list-scroll {
   margin-top: 9px;
 }
 .details-meta {
-  color: #6dcaff;
+  color: var(--accent,#6dcaff);
   text-transform: capitalize;
 }
 .details-stats {

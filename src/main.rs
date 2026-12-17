@@ -12,6 +12,27 @@ use storage::Entry;
 
 const BATCH: usize = 48;
 
+fn accent_style(media: &serde_json::Value) -> Option<String> {
+    let hex = media["coverImage"]["color"].as_str()?.strip_prefix('#')?;
+    (hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| format!("--cover-color: #{hex}"))
+}
+
+#[test]
+fn only_hex_cover_colors_become_inline_styles() {
+    use serde_json::json;
+    assert_eq!(
+        accent_style(&json!({"coverImage":{"color":"#Af027b"}})).as_deref(),
+        Some("--cover-color: #Af027b")
+    );
+    assert_eq!(accent_style(&json!({})), None);
+    assert_eq!(accent_style(&json!({"coverImage":{"color":null}})), None);
+    assert_eq!(
+        accent_style(&json!({"coverImage":{"color":"#fff;x:y"}})),
+        None
+    );
+}
+
 struct Library {
     entries: Vec<Rc<Entry>>,
     covers: covers::Covers,
@@ -401,6 +422,10 @@ fn AnimeCard(
     pending: bool,
     edit: Callback<(i32, i32)>,
 ) -> Element {
+    let accent = serde_json::from_str(&entry.details)
+        .ok()
+        .as_ref()
+        .and_then(accent_style);
     let total = entry
         .episodes
         .map(|n| n.to_string())
@@ -409,7 +434,7 @@ fn AnimeCard(
     let selected = entry.clone();
     let viewed = entry.clone();
     rsx! {
-        article { class: "card",
+        article { class: "card", style: accent,
             div { class: "poster",
                 button { class: "cover-details", aria_label: "View details for {entry.title}",
                     aria_haspopup: "dialog", onclick: move |_| show_details.call(viewed.clone()),

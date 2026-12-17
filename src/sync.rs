@@ -195,7 +195,7 @@ const SEARCH: &str = r#"query ($term: String!, $page: Int!, $connected: Boolean!
     Page(page: $page, perPage: 12) {
         pageInfo { hasNextPage }
         media(type: ANIME, search: $term, sort: SEARCH_MATCH) {
-            id title { romaji english native } episodes coverImage { large }
+            id title { romaji english native } episodes coverImage { large color }
             season seasonYear format averageScore genres status
             startDate { year } description(asHtml: false)
             studios(isMain: true) { nodes { name } }
@@ -520,7 +520,7 @@ const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
 const DETAILS: &str = r#"query ($ids: [Int]) {
     Page(page: 1, perPage: 50) {
         media(type: ANIME, id_in: $ids) {
-            id title { romaji english native } episodes coverImage { large }
+            id title { romaji english native } episodes coverImage { large color }
             season seasonYear format averageScore genres status
             startDate { year } description(asHtml: false)
             studios(isMain: true) { nodes { name } }
@@ -671,7 +671,7 @@ mod tests {
 
     #[test]
     fn added_title_uses_list_id_and_rejects_mismatched_confirmations() {
-        let media = json!({"id":93,"title":{"romaji":"Test"},"mediaListEntry":null,"episodes":12,"coverImage":{"large":"cover"}});
+        let media = json!({"id":93,"title":{"romaji":"Test"},"mediaListEntry":null,"episodes":12,"coverImage":{"large":"cover","color":"#e04789"}});
         let saved =
             json!({"id":17,"userId":4,"mediaId":93,"status":"PLANNING","progress":0,"notes":null});
         assert!(added_entry(5, media.clone(), saved.clone()).is_err());
@@ -682,6 +682,7 @@ mod tests {
         assert_eq!(entry.episodes, Some(12));
         let details: Value = serde_json::from_str(&entry.details).unwrap();
         assert_eq!(details["id"], 93);
+        assert_eq!(details["coverImage"]["color"], "#e04789");
         assert!(details.get("mediaListEntry").is_none());
         assert!(
             serde_json::from_str::<Value>(&fields)

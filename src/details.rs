@@ -6,6 +6,13 @@ use dioxus::prelude::*;
 use serde_json::Value;
 use std::rc::Rc;
 
+fn native_title<'a>(media: &'a Value, heading: &str) -> Option<&'a str> {
+    media["title"]["native"]
+        .as_str()
+        .map(str::trim)
+        .filter(|title| !title.is_empty() && *title != heading.trim())
+}
+
 #[component]
 pub fn DetailsLayer(mut viewing: Signal<Option<Rc<Entry>>>) -> Element {
     // Keep opening and closing the pane independent of the list render.
@@ -54,7 +61,7 @@ fn DetailsPane(entry: Rc<Entry>, close: Callback<()>) -> Element {
             onmounted: |_| { document::eval("document.getElementById('details')?.showModal()"); },
             oncancel: move |event| { event.prevent_default(); closing.set(true); },
             onclick: move |_| closing.set(true),
-            div { class: "details-pane",
+            div { class: "details-pane", style: crate::accent_style(&media),
                 onclick: |event| event.stop_propagation(),
                 onanimationend: move |_| {
                     if closing() {
@@ -73,8 +80,10 @@ fn DetailsPane(entry: Rc<Entry>, close: Callback<()>) -> Element {
                         }
                         div {
                             h2 { id: "details-title", "{entry.title}" }
+                            if let Some(title) = native_title(&media, &entry.title) {
+                                p { "{title}" }
+                            }
                             if let Some(info) = &hit {
-                                if !info.alternate.is_empty() { p { "{info.alternate}" } }
                                 p { class: "details-meta", "{season} {info.meta}" }
                             }
                         }
@@ -104,4 +113,13 @@ fn DetailsPane(entry: Rc<Entry>, close: Callback<()>) -> Element {
             }
         }
     }
+}
+
+#[test]
+fn subtitle_only_shows_a_distinct_native_title() {
+    let mut media = serde_json::json!({"title":{"english":"The Sky","native":"空"}});
+    assert_eq!(native_title(&media, "Sora"), Some("空"));
+    assert_eq!(native_title(&media, "空"), None);
+    media["title"]["native"] = Value::Null;
+    assert_eq!(native_title(&media, "Sora"), None);
 }
