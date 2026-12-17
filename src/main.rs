@@ -59,9 +59,22 @@ const TABS: [(&str, &str); 6] = [
 ];
 
 fn main() {
-    let window = dioxus::desktop::WindowBuilder::new()
-        .with_title("AniTrack")
-        .with_decorations(false);
+    let window = dioxus::desktop::WindowBuilder::new().with_title("AniTrack");
+
+    // Keep the native frame for macOS corner clipping under our custom header.
+    #[cfg(target_os = "macos")]
+    let window = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+
+        window
+            .with_titlebar_transparent(true)
+            .with_title_hidden(true)
+            .with_titlebar_buttons_hidden(true)
+            .with_fullsize_content_view(true)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let window = window.with_decorations(false);
+
     let window = match storage::window_size() {
         Some((width, height)) => {
             window.with_inner_size(dioxus::desktop::LogicalSize::new(width, height))
