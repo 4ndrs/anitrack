@@ -61,3 +61,17 @@ AniList library and keeps the last synced list and covers available offline.
   overlay, run `pkgcheck scan --exit error media-video/anitrack` there.
 - The live ebuild fetches AniTrack's default branch. Ordinary commits and
   release tags need no version bump or cross-repository publication.
+
+## Agent skills
+
+### Issue tracker
+
+Use GitHub Issues in `4ndrs/anitrack`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Use the five default triage labels. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+AniTrack uses a single-context layout. See `docs/agents/domain.md`.
