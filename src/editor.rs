@@ -3,9 +3,13 @@ use crate::{
     storage::{self, AppResult, Edit, Entry},
     sync,
 };
+use crate::{dialog, window};
+use dioxus::desktop::{self, tao::event::Event};
 use dioxus::prelude::*;
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::rc::Rc;
+use tokio::sync::mpsc;
 
 #[derive(Clone, PartialEq)]
 struct Draft {
@@ -138,61 +142,275 @@ impl Draft {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Session {
+    pub entry: Rc<Entry>,
+    pub user: i64,
+    pub previous: Option<Edit>,
+    pub cover: Option<std::sync::Arc<String>>,
+}
+
+pub enum Outcome {
+    Saved(Edit, String),
+    Removed(i32),
+    Closed,
+    Quit,
+}
+
+pub enum Command {
+    Open(Session),
+    Focus,
+    Quit,
+}
+
+pub struct Editor {
+    window: desktop::WeakDesktopContext,
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl Editor {
+    pub fn is_closed(&self) -> bool {
+        self.commands.is_closed() || self.window.upgrade().is_none()
+    }
+
+    pub fn send(&self, command: Command) -> bool {
+        let Some(child) = self.window.upgrade() else {
+            return false;
+        };
+        // A hidden webview can pause while flushing its last render. Wake it
+        // from the main window before waiting for its command loop.
+        if matches!(command, Command::Open(_)) || !child.is_visible() {
+            window::present(&desktop::window(), &child);
+        }
+        self.commands.send(command).is_ok()
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if let Some(child) = self.window.upgrade() {
+            child.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
+            child.close();
+        }
+    }
+}
+
+type Inbox = Rc<RefCell<Option<mpsc::UnboundedReceiver<Command>>>>;
+
+pub async fn create(outcomes: UnboundedSender<Outcome>) -> Option<Editor> {
+    let parent = desktop::window();
+    let bounds = parent.inner_size().to_logical::<f64>(parent.scale_factor());
+    let size = desktop::LogicalSize::new(
+        (bounds.width * 0.94).clamp(480., 760.) as u32,
+        (bounds.height * 0.92).clamp(440., 650.) as u32,
+    );
+    let config = window::transient(
+        &parent,
+        "Edit list entry",
+        size,
+        desktop::LogicalSize::new(480, 440),
+    );
+    let (tx, rx) = mpsc::unbounded_channel::<Command>();
+    let dom = VirtualDom::new(EditorWindow)
+        .with_root_context(Rc::new(RefCell::new(Some(rx))))
+        .with_root_context(outcomes);
+    let child = parent.new_window(dom, config).try_resolve().await.ok()?;
+    Some(Editor {
+        window: Rc::downgrade(&child),
+        commands: tx,
+    })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    Close,
+    Quit,
+    Delete,
+}
+
+fn confirmation(intent: Intent, title: &str, dirty: bool) -> Option<dialog::Confirmation> {
+    use dialog::Confirmation;
+    match intent {
+        Intent::Delete => Some(Confirmation {
+            title: format!("Remove {title} from your AniList?"),
+            message: format!(
+                "This permanently deletes your list entry, including notes, progress and pending edits.{}",
+                if dirty {
+                    " Unsaved changes will also be lost."
+                } else {
+                    ""
+                }
+            ),
+            accept: "Remove entry",
+            cancel: "Cancel",
+            destructive: true,
+        }),
+        Intent::Close | Intent::Quit if dirty => Some(Confirmation {
+            title: if intent == Intent::Quit {
+                "Discard changes and quit?"
+            } else {
+                "Discard unsaved changes?"
+            }
+            .into(),
+            message: format!("Your changes to {title} haven’t been saved."),
+            accept: if intent == Intent::Quit {
+                "Discard and quit"
+            } else {
+                "Discard changes"
+            },
+            cancel: "Keep editing",
+            destructive: true,
+        }),
+        _ => None,
+    }
+}
+
+#[allow(non_snake_case)]
+fn EditorWindow() -> Element {
+    let inbox = use_context::<Inbox>();
+    let outcomes = use_context::<UnboundedSender<Outcome>>();
+    let mut session = use_signal(|| None::<Session>);
+    let mut dirty = use_signal(|| false);
+    let mut working = use_signal(|| false);
+    let mut error = use_signal(String::new);
+    let dialog = dialog::use_dialog();
+    desktop::use_asset_handler("covers", move |request, responder| {
+        let data = session
+            .peek()
+            .as_ref()
+            .filter(|s| s.entry.cover_url.as_deref() == Some(request.uri().path()))
+            .and_then(|s| s.cover.clone());
+        tokio::task::spawn_blocking(move || {
+            responder.respond(crate::covers::response(data.as_deref()))
+        });
+    });
+    let finish = use_callback(move |outcome| {
+        if session.write().take().is_some() {
+            desktop::window().set_visible(false);
+            let _ = outcomes.unbounded_send(outcome);
+        }
+    });
+    let request = use_callback(move |intent| {
+        if dialog.active() {
+            dialog.focus();
+            return;
+        }
+        if working() {
+            return;
+        }
+        let Some(current) = session.peek().clone() else {
+            return;
+        };
+        let prompt = confirmation(intent, &current.entry.title, dirty());
+        spawn(async move {
+            if let Some(prompt) = prompt {
+                if !dialog.confirm(prompt).await {
+                    return;
+                }
+            }
+            match intent {
+                Intent::Close => finish.call(Outcome::Closed),
+                Intent::Quit => finish.call(Outcome::Quit),
+                Intent::Delete => {
+                    working.set(true);
+                    error.set(String::new());
+                    let id = current.entry.id;
+                    match sync::delete_entry(current.user,id).await {
+                        Ok(()) => finish.call(Outcome::Removed(id)),
+                        Err(_) => error.set("Could not confirm deletion. Sync your list to check before trying again.".into()),
+                    }
+                    working.set(false);
+                }
+            }
+        });
+    });
+    desktop::use_wry_event_handler(move |event, _| {
+        if let Event::WindowEvent {
+            event: desktop::WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            // Dioxus hides after this event. Restore the editor before prompting.
+            spawn(async move {
+                if session.peek().is_some() {
+                    desktop::window().set_visible(true);
+                    if dialog.active() {
+                        dialog.cancel();
+                    } else {
+                        request.call(Intent::Close);
+                    }
+                }
+            });
+        }
+    });
+    use_future(move || {
+        let mut rx = inbox.borrow_mut().take().unwrap();
+        async move {
+            while let Some(command) = rx.recv().await {
+                match command {
+                    Command::Open(next) => {
+                        dirty.set(false);
+                        error.set(String::new());
+                        session.set(Some(next));
+                    }
+                    Command::Focus if dialog.active() => dialog.focus(),
+                    Command::Focus => desktop::window().set_focus(),
+                    Command::Quit => request.call(Intent::Quit),
+                }
+            }
+        }
+    });
+    use_effect(move || {
+        if !dialog.active() && !working() && session.read().is_some() {
+            document::eval("document.querySelector('.entry-editor')?.focus({preventScroll:true})");
+        }
+    });
+    rsx! {
+        crate::AppStyle {}
+        if let Some(current) = session() {
+            div {class:"entry-editor","inert":working().then_some(""),tabindex:"-1",
+                onkeydown:move |event| if event.key()==Key::Escape {event.prevent_default();request.call(Intent::Close)},
+                div {class:"editor-hero",onmousedown:window::drag,
+                    if let Some(src)=current.entry.cover_url.as_deref() { img { class:"editor-cover",src:"{src}", alt:"",draggable:false } }
+                    div { p {class:"eyebrow","EDIT LIST ENTRY"} h2 {id:"editor-title","{current.entry.title}"} }
+                    button {class:"editor-close", aria_label:"Close editor", onmousedown:|e|e.stop_propagation(),onclick:move |_|request.call(Intent::Close),"×"}
+                }
+                if !error.read().is_empty(){p {class:"editor-error",role:"alert","{error}"}}
+                Fields { current, dirty, request, finish }
+                {window::resize_edges()}
+            }
+            dialog::ConfirmationModal { host: dialog }
+            if working() {
+                div {class:"editor-shade",p {role:"status","Removing entry…"}}
+            }
+        }
+    }
+}
+
 #[component]
-pub fn EntryEditor(
-    entry: Rc<Entry>,
-    user: i64,
-    previous: Option<Edit>,
-    close: Callback<()>,
-    saved: Callback<(Edit, String)>,
-    removed: Callback<i32>,
+fn Fields(
+    current: Session,
+    dirty: Signal<bool>,
+    request: Callback<Intent>,
+    finish: Callback<Outcome>,
 ) -> Element {
+    let Session {
+        entry,
+        user,
+        previous,
+        ..
+    } = current;
     let id = entry.id;
     let mut fields = use_resource(move || async move {
         sync::editor_data(user, id)
             .await
             .map_err(|_| "Could not load this entry. Check your connection or sync your list.")
     });
-    let mut deleting = use_signal(|| false);
-    let mut working = use_signal(|| false);
-    let mut error = use_signal(String::new);
     rsx! {
-        dialog { class:"entry-editor", id:"entry-editor", aria_labelledby:"editor-title",
-            onmounted: move |_| {document::eval("document.getElementById('entry-editor')?.showModal()");},
-            oncancel:move |event| {
-                event.prevent_default();
-                if !working() {close.call(());}
-            },
-            div {class:"editor-hero",
-                if let Some(src)=entry.cover_url.as_deref() { img { class:"editor-cover",src:"{src}", alt:"" } }
-                div { p {class:"eyebrow","EDIT LIST ENTRY"} h2 {id:"editor-title","{entry.title}"} }
-                button {class:"editor-close", aria_label:"Close editor", disabled:working(),onclick:move |_|close.call(()),"×"}
-            }
-            if deleting() {
-                div {class:"editor-body",
-                    h3 {"Remove from your AniList?"}
-                    p {"This deletes your list entry, including notes, progress and pending edits. This cannot be undone."}
-                    if !error.read().is_empty(){p {role:"alert","{error}"}}
-                    div {class:"editor-actions",
-                        button {class:"subtle",disabled:working(), onclick:move |_|{deleting.set(false);error.set(String::new());},"Cancel"}
-                        button {class:"danger",disabled:working(),onclick:move |_|async move {
-                            working.set(true);
-                            match sync::delete_entry(user,id).await {
-                                Ok(())=>removed.call(id),
-                                Err(_)=>error.set("Could not confirm deletion. Sync your list to check before trying again.".into())
-                            }
-                            working.set(false);
-                        },"Delete entry"}
-                    }
-                }
-            }
-            div {hidden:deleting(),
-                match &*fields.read() {
-                    None=>rsx!{p {class:"editor-body","Loading entry…"}},
-                    Some(Err(msg))=>rsx!{div {class:"editor-body",p {"{msg}"} button {class:"subtle",onclick:move |_|fields.restart(),"Retry"}}},
-                    Some(Ok(data))=>rsx!{EditForm {entry, user, previous, data:data.clone(),saved,close,deleting}}
-                }
-            }
+        match &*fields.read() {
+            None=>rsx!{p {class:"editor-body","Loading entry…"}},
+            Some(Err(msg))=>rsx!{div {class:"editor-body",p {"{msg}"} button {class:"subtle",onclick:move |_|fields.restart(),"Retry"}}},
+            Some(Ok(data))=>rsx!{EditForm {entry, user, previous, data:data.clone(),finish,request,dirty}}
         }
     }
 }
@@ -203,11 +421,18 @@ fn EditForm(
     user: i64,
     previous: Option<Edit>,
     data: Value,
-    saved: Callback<(Edit, String)>,
-    close: Callback<()>,
-    mut deleting: Signal<bool>,
+    finish: Callback<Outcome>,
+    request: Callback<Intent>,
+    mut dirty: Signal<bool>,
 ) -> Element {
-    let mut draft = use_signal(|| Draft::new(&entry, &data));
+    let original = use_signal(|| Draft::new(&entry, &data));
+    let mut draft = use_signal(|| original());
+    // An OS close request can arrive before the next render.
+    let mut change = move |field: fn(&mut Draft) -> &mut String, value: String| {
+        let mut current = draft.write();
+        *field(&mut current) = value;
+        dirty.set(*current != *original.peek());
+    };
     let mut error = use_signal(String::new);
     let d = draft.read();
     let total = entry.episodes;
@@ -219,42 +444,42 @@ fn EditForm(
             event.prevent_default();
             let current=draft();
             match current.save(&entry,user,data.clone(),previous.as_ref()) {
-                Ok(Some(edit))=>saved.call((edit,current.status)),
-                Ok(None)=>close.call(()),
+                Ok(Some(edit))=>finish.call(Outcome::Saved(edit,current.status)),
+                Ok(None)=>finish.call(Outcome::Closed),
                 Err(e)=>error.set(e.to_string()),
             }
         },
             div {class:"editor-fields",
                 label {"Status"
-                    select {value:"{d.status}", onchange:move |e|draft.write().status=e.value(),
+                    select {value:"{d.status}", onchange:move |e|change(|d| &mut d.status,e.value()),
                         for (key,name) in TABS {option {value:key,selected:key==d.status,"{name}"}}
                     }
                 }
                 label {"Score / 10"
-                    input {r#type:"number",min:"0",max:"10",step:"0.1",required:true,value:"{d.score}",oninput:move |e|draft.write().score=e.value()}
+                    input {r#type:"number",min:"0",max:"10",step:"0.1",required:true,value:"{d.score}",oninput:move |e|change(|d| &mut d.score,e.value())}
                 }
                 label {"Episode progress"
-                    input {r#type:"number",min:"0",max:total.map(|n|n.to_string()),required:true,value:"{d.progress}",oninput:move |e|draft.write().progress=e.value()}
+                    input {r#type:"number",min:"0",max:total.map(|n|n.to_string()),required:true,value:"{d.progress}",oninput:move |e|change(|d| &mut d.progress,e.value())}
                 }
                 label {"Start date"
-                    input {r#type:"date",value:"{d.start}",oninput:move |e|draft.write().start=e.value()}
+                    input {r#type:"date",value:"{d.start}",oninput:move |e|change(|d| &mut d.start,e.value())}
                     if partial_start {small {"Partial date kept unless replaced"}}
                 }
                 label {"Finish date"
-                    input {r#type:"date",value:"{d.finish}",oninput:move |e|draft.write().finish=e.value()}
+                    input {r#type:"date",value:"{d.finish}",oninput:move |e|change(|d| &mut d.finish,e.value())}
                     if partial_finish {small {"Partial date kept unless replaced"}}
                 }
                 label {"Total rewatches"
-                    input {r#type:"number",min:"0",max:"1000",required:true,value:"{d.repeat}",oninput:move |e|draft.write().repeat=e.value()}
+                    input {r#type:"number",min:"0",max:"1000",required:true,value:"{d.repeat}",oninput:move |e|change(|d| &mut d.repeat,e.value())}
                 }
             }
             label {class:"editor-notes","Notes"
-                textarea {rows:"5",placeholder:"Add a note…",value:"{d.notes}",oninput:move |e|draft.write().notes=e.value()}
+                textarea {rows:"5",placeholder:"Add a note…",value:"{d.notes}",oninput:move |e|change(|d| &mut d.notes,e.value())}
             }
             if !error.read().is_empty(){p {role:"alert","{error}"}}
             div {class:"editor-actions",
-                button {r#type:"button",class:"delete-entry",onclick:move |_|deleting.set(true),"Delete"}
-                button {r#type:"button",class:"subtle",onclick:move |_|close.call(()),"Cancel"}
+                button {r#type:"button",class:"delete-entry",onclick:move |_|request.call(Intent::Delete),"Delete"}
+                button {r#type:"button",class:"subtle",onclick:move |_|request.call(Intent::Close),"Cancel"}
                 button {r#type:"submit",class:"primary","Save"}
             }
         }
@@ -273,6 +498,33 @@ mod tests {
             start: String::new(),
             finish: String::new(),
             notes: "First watch".into(),
+        }
+    }
+
+    #[test]
+    fn closing_checks_even_invalid_drafts_and_allows_reverting() {
+        let before = draft();
+        let mut current = before.clone();
+        current.progress.clear();
+        assert!(current.changes(&before, None).is_err());
+        for intent in [Intent::Close, Intent::Quit] {
+            let prompt = confirmation(intent, "Example", current != before).unwrap();
+            assert!(prompt.destructive);
+            assert_eq!(prompt.cancel, "Keep editing");
+        }
+        current.progress = before.progress.clone();
+        assert!(confirmation(Intent::Close, "Example", current != before).is_none());
+        assert!(confirmation(Intent::Quit, "Example", current != before).is_none());
+    }
+
+    #[test]
+    fn deletion_always_requires_confirmation_and_warns_about_drafts() {
+        for dirty in [true, false] {
+            let prompt = confirmation(Intent::Delete, "Example", dirty).unwrap();
+            assert!(prompt.title.contains("Example"));
+            assert!(prompt.destructive);
+            assert_eq!(prompt.message.contains("Unsaved"), dirty);
+            assert_eq!(prompt.cancel, "Cancel");
         }
     }
 

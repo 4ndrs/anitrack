@@ -1,6 +1,7 @@
 mod catalog;
 mod covers;
 mod details;
+mod dialog;
 mod editor;
 mod storage;
 mod sync;
@@ -120,7 +121,7 @@ fn main() {
         let mut event_loop = EventLoopBuilder::with_user_event().build();
         event_loop.set_activation_policy(ActivationPolicy::Regular);
         event_loop.set_dock_visibility(true);
-        config.with_event_loop(event_loop)
+        config.with_event_loop(event_loop).with_menu(window::menu())
     };
 
     dioxus::LaunchBuilder::desktop()
@@ -221,8 +222,6 @@ fn App() -> Element {
     );
     let mut viewing = use_signal(|| None::<Rc<Entry>>);
     let show_details = use_callback(move |entry| viewing.set(Some(entry)));
-    let mut editing = use_signal(|| None::<Rc<Entry>>);
-    let open_editor = use_callback(move |entry: Rc<Entry>| editing.set(Some(entry)));
     let submit = use_callback(move |edit: storage::Edit| {
         pending.with_mut(|edits| {
             edits.retain(|p| p.id != edit.id);
@@ -231,20 +230,107 @@ fn App() -> Element {
         sending += 1;
         worker.send(edit);
     });
-    let saved = use_callback(move |(edit, status): (storage::Edit, String)| {
-        if let Some(entry) = entries.write().entries.iter_mut().find(|e| e.id == edit.id) {
-            let item = Rc::make_mut(entry);
-            item.status = status;
-            item.progress = edit.progress;
+    let mut editing = use_signal(|| false);
+    let mut editor = use_signal(|| None::<editor::Editor>);
+    let quit = use_callback(move |_| {
+        if editing()
+            && editor
+                .peek()
+                .as_ref()
+                .is_some_and(|child| child.send(editor::Command::Quit))
+        {
+            return;
         }
-        editing.set(None);
-        submit.call(edit);
+        dioxus::desktop::window().close();
     });
-    let removed = use_callback(move |id: i32| {
-        entries.write().entries.retain(|e| e.id != id);
-        pending.write().retain(|e| e.id != id);
-        editing.set(None);
-        message.set("Entry removed from AniList".into());
+    #[cfg(target_os = "macos")]
+    dioxus::desktop::use_muda_event_handler(move |event| {
+        if event.id().0 == "anitrack-quit" {
+            quit.call(());
+        }
+    });
+    dioxus::desktop::use_wry_event_handler(move |event, _| {
+        use dioxus::desktop::{self, WindowEvent, tao::event::Event};
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            if *editing.peek()
+                && editor
+                    .peek()
+                    .as_ref()
+                    .is_some_and(|child| !child.is_closed())
+            {
+                desktop::window().set_close_behavior(desktop::WindowCloseBehaviour::WindowHides);
+                spawn(async move {
+                    let main = desktop::window();
+                    main.set_visible(true);
+                    main.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
+                    quit.call(());
+                });
+            }
+        }
+    });
+    let outcomes = use_coroutine(
+        move |mut rx: UnboundedReceiver<editor::Outcome>| async move {
+            while let Some(outcome) = rx.next().await {
+                editing.set(false);
+                match outcome {
+                    editor::Outcome::Saved(edit, status) => {
+                        if let Some(entry) =
+                            entries.write().entries.iter_mut().find(|e| e.id == edit.id)
+                        {
+                            let item = Rc::make_mut(entry);
+                            item.status = status;
+                            item.progress = edit.progress;
+                        }
+                        submit.call(edit);
+                    }
+                    editor::Outcome::Removed(id) => {
+                        entries.write().entries.retain(|e| e.id != id);
+                        pending.write().retain(|e| e.id != id);
+                        message.set("Entry removed from AniList".into());
+                    }
+                    editor::Outcome::Closed => {}
+                    editor::Outcome::Quit => {
+                        dioxus::desktop::window().close();
+                        continue;
+                    }
+                }
+                dioxus::desktop::window().set_focus();
+            }
+        },
+    );
+    let open_editor = use_callback(move |entry: Rc<Entry>| {
+        let Some(user) = owner() else { return };
+        if editing() {
+            return;
+        }
+        editing.set(true);
+        let session = editor::Session {
+            previous: pending.peek().iter().find(|e| e.id == entry.id).cloned(),
+            cover: entry
+                .cover_url
+                .as_deref()
+                .and_then(|path| entries.peek().covers.get(path)),
+            entry,
+            user,
+        };
+        spawn(async move {
+            if editor.peek().as_ref().is_none_or(editor::Editor::is_closed) {
+                editor.set(editor::create(outcomes.tx()).await);
+            }
+            if !editor
+                .peek()
+                .as_ref()
+                .is_some_and(|child| child.send(editor::Command::Open(session)))
+            {
+                editor.set(None);
+                editing.set(false);
+                message.set("Could not open the editor. Please try again.".into());
+            }
+        });
     });
     let edit_progress = use_callback(move |(id, delta): (i32, i32)| {
         let Some(user_id) = *owner.peek() else {
@@ -371,6 +457,7 @@ fn App() -> Element {
             catalog.set(child);
         });
     };
+    let blocked = editing() || searching();
     let selected = tab();
     let query = search().to_lowercase();
     let snapshot = entries.read();
@@ -402,9 +489,9 @@ fn App() -> Element {
                 onmousedown: move |event| event.stop_propagation(),
                 ondoubleclick: move |event| event.stop_propagation(),
                 span { class: "sync-label", title: "{message}", "{message}" }
-                button { class: "subtle", disabled: searching() || connecting(), onclick: move |_| account_open.toggle(), "Account" }
+                button { class: "subtle", disabled: blocked || connecting(), onclick: move |_| account_open.toggle(), "Account" }
                 button { class: "primary",
-                    disabled: searching() || busy() || connecting() || sending()>0 || profile.read().is_none(),
+                    disabled: blocked || busy() || connecting() || sending()>0 || profile.read().is_none(),
                     onclick: move |_| async move {
                         busy.set(true); message.set("Syncing your list…".into());
                         match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
@@ -414,7 +501,7 @@ fn App() -> Element {
                     },
                     if busy() { "Syncing…" } else { "Sync list" }
                 }
-                button { class: "window-close", title: "Close", aria_label: "Close", onclick: |_| dioxus::desktop::window().close(), "×" }
+                button { class: "window-close", title: "Close", aria_label: "Close", onclick: move |_| quit.call(()), "×" }
             }
         }
         if account_open() {
@@ -423,16 +510,18 @@ fn App() -> Element {
             }
         }
         details::DetailsLayer { viewing }
-        if let (Some(entry), Some(user)) = (editing(), owner()) {
-            editor::EntryEditor {
-                previous: pending.read().iter().find(|e|e.id==entry.id).cloned(),
-                entry, user, saved, removed, close: move |_|editing.set(None)
-            }
+        if editing() {
+            div {class:"catalog-backdrop", onclick:move |_| {
+                if editor.peek().as_ref().is_some_and(|child| !child.send(editor::Command::Focus)) {
+                    editing.set(false);
+                    editor.set(None);
+                }
+            }}
         }
         if searching() {
             div {class:"catalog-backdrop", onclick:open_catalog}
         }
-        div { class: "list-scroll", "inert": searching().then_some(""),
+        div { class: "list-scroll", "inert": blocked.then_some(""),
             main { class: "container",
                 div { class: "page-head relative", div {
                     p { class: "eyebrow", "YOUR ANIME" }

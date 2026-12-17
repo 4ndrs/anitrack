@@ -167,6 +167,9 @@
   .relative {
     position: relative;
   }
+  .static {
+    position: static;
+  }
   .container {
     width: 100%;
     @media (width >= 40rem) {
@@ -663,22 +666,67 @@ body:has(dialog[open]) .list-scroll {
   color-scheme: dark;
   position: fixed;
   inset: 0;
-  margin: auto;
-  padding: 0;
-  width: min(760px,94vw);
-  max-height: 92vh;
-  border: none;
-  border-radius: 9px;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  outline: none;
   color: #c9d7e3;
   background: #151f2e;
-  box-shadow: 0 24px 80px #0008;
   overscroll-behavior: contain;
 }
-.entry-editor::backdrop {
+.editor-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
   background: #020811bd;
+  color: #eff7ff;
+}
+.editor-error {
+  color: #ff879b;
+  margin: 32px 32px 0;
+}
+.confirmation::backdrop {
+  background: #020811bd;
+}
+.confirmation {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(420px,94vw);
+  border: 0;
+  border-radius: 10px;
+  box-shadow: 0 24px 80px #0009;
+  padding: 24px;
+  color: #c9d7e3;
+  background: #151f2e;
+  overflow-wrap: anywhere;
+  max-height: 92vh;
+  overflow: auto;
+}
+.editor-hero {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.confirmation h2 {
+  margin: 0;
+  color: #eff7ff;
+  font-size: 19px;
+  line-height: 1.3;
+}
+.confirmation p {
+  margin: 10px 0 24px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.confirmation button:focus-visible {
+  outline: 2px solid #68caff;
+  outline-offset: 3px;
 }
 .editor-hero {
   position: relative;
+  flex: none;
   display: flex;
   align-items: flex-end;
   gap: 22px;
@@ -752,10 +800,17 @@ body:has(dialog[open]) .list-scroll {
 .editor-body :is(input,select,textarea):focus {
   outline: 2px solid #3db4f2;
 }
+form.editor-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
 .editor-notes {
   margin: 22px 0;
+  flex: 1;
 }
 .editor-notes textarea {
+  flex: 1;
   resize: vertical;
   min-height: 108px;
 }

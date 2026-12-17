@@ -41,6 +41,7 @@ pub fn transient(
     };
     Config::new()
         .with_window(builder)
+        .with_menu(None)
         .with_close_behaviour(WindowCloseBehaviour::WindowHides)
 }
 
@@ -94,4 +95,82 @@ pub fn resize_edges() -> Element {
 #[cfg(not(target_os = "linux"))]
 pub fn resize_edges() -> Element {
     rsx! {}
+}
+
+// AppKit's predefined Quit bypasses CloseRequested. Route the menu and Cmd+Q
+// through the same draft check as the main window's close button.
+#[cfg(target_os = "macos")]
+pub fn menu() -> desktop::muda::Menu {
+    use desktop::muda::{
+        Menu, MenuItem, PredefinedMenuItem as Item, Submenu,
+        accelerator::{Accelerator, Code, Modifiers},
+    };
+    let app = Submenu::with_items(
+        "AniTrack",
+        true,
+        &[
+            &Item::hide(None),
+            &Item::hide_others(None),
+            &Item::show_all(None),
+            &Item::separator(),
+            &MenuItem::with_id(
+                "anitrack-quit",
+                "Quit AniTrack",
+                true,
+                Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyQ)),
+            ),
+        ],
+    )
+    .unwrap();
+    let edit = Submenu::with_items(
+        "Edit",
+        true,
+        &[
+            &Item::undo(None),
+            &Item::redo(None),
+            &Item::separator(),
+            &Item::cut(None),
+            &Item::copy(None),
+            &Item::paste(None),
+            &Item::separator(),
+            &Item::select_all(None),
+        ],
+    )
+    .unwrap();
+    let window = Submenu::with_items(
+        "Window",
+        true,
+        &[
+            &Item::fullscreen(None),
+            &Item::maximize(None),
+            &Item::minimize(None),
+            &Item::close_window(None),
+        ],
+    )
+    .unwrap();
+    let menu = Menu::with_items(&[&app, &edit, &window]).unwrap();
+    #[cfg(debug_assertions)]
+    menu.append(
+        &Submenu::with_items(
+            "Help",
+            true,
+            &[
+                &MenuItem::with_id(
+                    "dioxus-toggle-dev-tools",
+                    "Toggle Developer Tools",
+                    true,
+                    None,
+                ),
+                &MenuItem::with_id(
+                    "dioxus-float-top",
+                    "Float on Top (dev mode only)",
+                    true,
+                    None,
+                ),
+            ],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    menu
 }
