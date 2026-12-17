@@ -317,7 +317,27 @@ h1 {
 }
 .tab.active {
   color: #3db4f2;
-  border-color: #3db4f2;
+  border-color: currentColor;
+}
+.tabs[data-ready] .tab.active {
+  border-color: transparent;
+}
+.tabs[data-ready]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: #3db4f2;
+  transform: translateX(var(--tab-left));
+  width: var(--tab-width);
+  pointer-events: none;
+  transition: transform 200ms ease-out,width 200ms ease-out;
+}
+@media (prefers-reduced-motion:reduce) {
+  .tabs[data-ready]::after {
+    transition: none;
+  }
 }
 .count {
   margin-left: 7px;
