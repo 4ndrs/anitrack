@@ -366,7 +366,6 @@ fn EditorWindow() -> Element {
         }
     });
     rsx! {
-        crate::AppStyle {}
         if let Some(current) = session() {
             div {class:"entry-editor","inert":working().then_some(""),tabindex:"-1",
                 onkeydown:move |event| if event.key()==Key::Escape {event.prevent_default();request.call(Intent::Close)},

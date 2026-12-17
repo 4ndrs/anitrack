@@ -71,13 +71,6 @@ fn load_library() -> Library {
 }
 
 // Embed the generated stylesheet so a source install needs only the executable.
-const CSS: &str = include_str!("../assets/main.css");
-
-#[component]
-fn AppStyle() -> Element {
-    rsx! { document::Style { "{CSS}" } }
-}
-
 const TABS: [(&str, &str); 6] = [
     ("CURRENT", "Watching"),
     ("COMPLETED", "Completed"),
@@ -110,7 +103,7 @@ fn main() {
         }
         None => window,
     };
-    let config = dioxus::desktop::Config::new().with_window(window);
+    let config = window::config(window);
 
     // Explicitly register as a normal macOS application, including a Dock icon.
     #[cfg(target_os = "macos")]
@@ -469,7 +462,6 @@ fn App() -> Element {
         })
         .collect();
     rsx! {
-        AppStyle {}
         header { class: "header",
             onmousedown: move |event| {
                 if event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {

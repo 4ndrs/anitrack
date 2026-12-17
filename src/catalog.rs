@@ -333,7 +333,6 @@ fn Catalog() -> Element {
     let listed = local.read();
     let locked = loading() || adding();
     rsx! {
-        crate::AppStyle {}
         div {class:"catalog",aria_labelledby:"catalog-title",
             onmounted:move |_|{document::eval("document.getElementById('catalog-query')?.focus()");},
             onkeydown:move |event|{if event.key()==Key::Escape {event.prevent_default();close.call(());}},

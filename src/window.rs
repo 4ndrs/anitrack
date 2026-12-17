@@ -4,6 +4,15 @@ use dioxus::desktop::{
 };
 use dioxus::prelude::*;
 
+pub fn config(builder: WindowBuilder) -> Config {
+    // Style the initial document before Dioxus mounts the UI.
+    const CSS: &str = include_str!("../assets/main.css");
+    Config::new()
+        .with_window(builder)
+        .with_custom_head(format!("<style>{CSS}</style>"))
+        .with_background_color((0x0b, 0x16, 0x22, 0xff)) // Match :root in styles.css.
+}
+
 pub fn transient(
     parent: &DesktopContext,
     title: &str,
@@ -39,8 +48,7 @@ pub fn transient(
         Some(pos) => builder.with_position(pos),
         None => builder,
     };
-    Config::new()
-        .with_window(builder)
+    config(builder)
         .with_menu(None)
         .with_close_behaviour(WindowCloseBehaviour::WindowHides)
 }
