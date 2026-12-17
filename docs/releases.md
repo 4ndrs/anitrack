@@ -90,13 +90,36 @@ new install.
 
 ## Publish a version
 
-1. Update the version in Cargo.toml and Cargo.lock together. Commit the
-   tested revision and run the manual workflow first.
-2. Push a matching tag such as `v0.1.0` only when ready to publish.
-3. The tag workflow runs CI, verifies the version, and builds all three
-   packages. After all succeed, it creates a GitHub Release with generated
-   notes, all three binaries, the matching source archive, LICENSE,
-   THIRD-PARTY-NOTICES.txt and SHA256SUMS using the workflow token.
+Run the helper with a stable version number, omitting the leading `v`.
+You need Python 3 and Git configured for tag signing. Start with clean
+Cargo files or an unstaged version bump from a previous run. The helper
+updates the package version, runs `cargo check` to refresh Cargo.lock,
+checks the version against CI’s rule and runs `cargo test --locked`.
+It commits only Cargo.toml and Cargo.lock and signs the local tag.
+Both messages use the format `AniTrack 0.2.0`. Nothing is pushed.
+
+```sh
+./scripts/prepare-release.sh 0.2.0
+git show --stat v0.2.0
+git push --no-follow-tags origin main
+```
+
+Run the manual **Package AniTrack** workflow on the pushed release commit.
+Once it passes, publish the tag.
+
+```sh
+git push origin refs/tags/v0.2.0
+```
+
+If checks fail, inspect the edits left in place. If tag signing fails, the
+commit remains and the helper prints the command to retry signing.
+Existing local tags stop preparation before any edits. Use a fresh
+version for a published release.
+
+The tag workflow runs CI, verifies the version, and builds all three
+packages. After all succeed, it creates a GitHub Release with generated
+notes, all three binaries, the matching source archive, LICENSE,
+THIRD-PARTY-NOTICES.txt and SHA256SUMS using the workflow token.
 
 To check a release download, save SHA256SUMS beside it and run
 `sha256sum --check --ignore-missing SHA256SUMS` on Linux. On macOS run
