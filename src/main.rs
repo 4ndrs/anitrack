@@ -435,14 +435,14 @@ fn AnimeCard(
     let viewed = entry.clone();
     rsx! {
         article { class: "card", style: accent,
+            button { class: "card-details", aria_label: "View details for {entry.title}",
+                aria_haspopup: "dialog", onclick: move |_| show_details.call(viewed.clone()),
+            }
             div { class: "poster",
-                button { class: "cover-details", aria_label: "View details for {entry.title}",
-                    aria_haspopup: "dialog", onclick: move |_| show_details.call(viewed.clone()),
-                    if let Some(src) = entry.cover_url.as_deref() {
-                        img { loading: "lazy", src: "{src}", alt: "" }
-                    } else {
-                        span { class: "poster-placeholder", "No cover" }
-                    }
+                if let Some(src) = entry.cover_url.as_deref() {
+                    img { loading: "lazy", src: "{src}", alt: "" }
+                } else {
+                    span { class: "poster-placeholder", "No cover" }
                 }
                 button {class:"pencil",aria_label:"Edit {entry.title}",disabled:editor_locked,onclick:move |_|open_editor.call(selected.clone()),
                     svg {view_box:"0 0 24 24",width:"18",height:"18",fill:"none",stroke:"currentColor",stroke_width:"2",stroke_linecap:"round",stroke_linejoin:"round",

@@ -355,6 +355,7 @@ h1 {
 }
 .card {
   position: relative;
+  align-self: start;
   min-width: 0;
   outline: none;
 }
@@ -518,9 +519,22 @@ body:has(dialog[open]) .list-scroll {
 .details-pane .genres span {
   background: var(--accent-fill,#3db4f2);
 }
+.poster::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 -2px;
+  height: 98px;
+  background: linear-gradient(to top,#000e 0%,#000b 50%,transparent 100%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s;
+}
+.card:hover .poster::before,.poster:has(.episode-controls :focus-visible)::before {
+  opacity: 1;
+}
 .episode-controls {
   position: absolute;
-  bottom: 40px;
+  bottom: 34px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -529,8 +543,10 @@ body:has(dialog[open]) .list-scroll {
   pointer-events: none;
   transition: opacity .12s;
 }
-.poster:hover .episode-controls,.episode-controls:has(:focus-visible) {
+.card:hover .episode-controls,.episode-controls:has(:focus-visible) {
   opacity: 1;
+}
+.card:hover .episode-controls button,.episode-controls:has(:focus-visible) button {
   pointer-events: auto;
 }
 .episode-controls button {
@@ -575,7 +591,7 @@ body:has(dialog[open]) .list-scroll {
   box-shadow: 0 2px 8px #060d2270;
   transition: opacity .12s;
 }
-.poster:not(:hover) .pencil:not(:focus-visible) {
+.card:not(:hover) .pencil:not(:focus-visible) {
   opacity: 0;
   pointer-events: none;
 }
@@ -999,16 +1015,19 @@ body:has(dialog[open]) .list-scroll {
     padding: 6px;
   }
 }
-.cover-details {
-  display: block;
-  width: 100%;
-  height: 100%;
+.card-details {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   padding: 0;
   background: transparent;
 }
-.cover-details:focus-visible {
+.pencil,.episode-controls {
+  z-index: 2;
+}
+.card-details:focus-visible {
   outline: 2px solid var(--accent,#68caff);
-  outline-offset: -3px;
+  outline-offset: 3px;
 }
 .progress {
   pointer-events: none;
