@@ -1,7 +1,10 @@
+use crate::window;
 use crate::{TABS, storage::Entry, sync};
+use dioxus::desktop::{self, tao::event::Event};
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::{collections::HashMap, rc::Rc};
+use tokio::sync::watch;
 
 pub type Membership = HashMap<i64, String>;
 
@@ -131,15 +134,93 @@ impl Hit {
     }
 }
 
-#[component]
-pub fn Catalog(
+#[derive(Clone)]
+pub struct Snapshot {
+    pub user: Option<i64>,
+    pub can_add: bool,
+    pub known: Rc<Membership>,
+}
+
+pub enum Action {
+    Hide,
+    Added(Entry),
+    View(String, String),
+}
+
+pub struct SearchWindow {
     user: Option<i64>,
-    can_add: bool,
-    known: Rc<Membership>,
-    close: Callback<()>,
-    added: Callback<Entry>,
-    show: Callback<(String, String)>,
-) -> Element {
+    window: desktop::WeakDesktopContext,
+    updates: watch::Sender<Snapshot>,
+}
+
+impl SearchWindow {
+    pub fn matches(&self, user: Option<i64>) -> bool {
+        self.user == user
+    }
+
+    pub fn focus(&self) {
+        if let Some(child) = self.window.upgrade() {
+            window::present(&desktop::window(), &child);
+        }
+    }
+
+    pub fn hide(&self) {
+        if let Some(child) = self.window.upgrade() {
+            child.set_visible(false);
+        }
+    }
+
+    pub fn reopen(&self, snapshot: Snapshot) -> bool {
+        if !self.matches(snapshot.user) || self.updates.send(snapshot).is_err() {
+            return false;
+        }
+        self.focus();
+        true
+    }
+
+    pub async fn create(snapshot: Snapshot, actions: UnboundedSender<Action>) -> Option<Self> {
+        let user = snapshot.user;
+        let (updates, receiver) = watch::channel(snapshot);
+        let parent = desktop::window();
+        let size = parent.inner_size().to_logical::<f64>(parent.scale_factor());
+        let config = window::transient(
+            &parent,
+            "Find anime",
+            desktop::LogicalSize::new(
+                (size.width * 0.94).clamp(740., 940.) as u32,
+                (size.height * 0.88).clamp(500., 754.) as u32,
+            ),
+            desktop::LogicalSize::new(740, 500),
+        );
+        let dom = VirtualDom::new(Catalog)
+            .with_root_context(receiver)
+            .with_root_context(actions);
+        let child = parent.new_window(dom, config).try_resolve().await.ok()?;
+        Some(Self {
+            user,
+            window: Rc::downgrade(&child),
+            updates,
+        })
+    }
+}
+
+// A retained search can contain AniList membership from before a local deletion.
+// Keep remote-only indicators for entries that were never in the cached list.
+fn reconcile(hits: &mut [Hit], previous: &Membership, current: &Membership) {
+    for hit in hits {
+        if previous.contains_key(&hit.id) && !current.contains_key(&hit.id) {
+            hit.media["mediaListEntry"] = Value::Null;
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn Catalog() -> Element {
+    let updates = use_context::<watch::Receiver<Snapshot>>();
+    let actions = use_context::<UnboundedSender<Action>>();
+    let user = updates.borrow().user;
+    let mut can_add = use_signal(|| updates.borrow().can_add);
+    let mut local = use_signal(|| updates.borrow().known.clone());
     let mut input = use_signal(String::new);
     let mut term = use_signal(String::new);
     let mut page = use_signal(|| 1u32);
@@ -150,8 +231,48 @@ pub fn Catalog(
     let mut loading = use_signal(|| false);
     let mut adding = use_signal(|| false);
     let mut error = use_signal(String::new);
-    let mut local = use_signal(|| (*known).clone());
     let mut latest = use_signal(|| None::<i64>);
+    let send = use_callback(move |action| {
+        let _ = actions.unbounded_send(action);
+    });
+    let close = use_callback(move |_| {
+        if !adding() {
+            send.call(Action::Hide);
+        }
+    });
+    desktop::use_wry_event_handler(move |event, _| {
+        if let Event::WindowEvent {
+            event: desktop::WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            if adding() {
+                // Dioxus hides the window after dispatching CloseRequested.
+                spawn(async move {
+                    desktop::window().set_visible(true);
+                });
+            } else {
+                close.call(());
+            }
+        }
+    });
+    use_future(move || {
+        let mut updates = updates.clone();
+        async move {
+            while updates.changed().await.is_ok() {
+                let snapshot = updates.borrow_and_update();
+                reconcile(&mut results.write(), &local.peek(), &snapshot.known);
+                local.set(snapshot.known.clone());
+                can_add.set(snapshot.can_add);
+                latest.set(None);
+                document::eval("document.getElementById('catalog-query')?.focus()");
+            }
+            // The main window dropped its sender on account change or exit.
+            let child = desktop::window();
+            child.set_close_behavior(desktop::WindowCloseBehaviour::WindowCloses);
+            child.close();
+        }
+    });
     let search = use_callback(move |(text, number): (String, u32)| {
         let text = text.trim().to_owned();
         if text.is_empty() || loading() || adding() {
@@ -165,10 +286,14 @@ pub fn Catalog(
         selected.set(0);
         more.set(false);
         status.set("PLANNING".into());
+        let previous = local.peek().clone();
         spawn(async move {
             match sync::search_anime(user, &text, number).await {
                 Ok((items, next)) => {
-                    results.set(items.into_iter().filter_map(Hit::new).collect());
+                    let mut hits: Vec<_> = items.into_iter().filter_map(Hit::new).collect();
+                    // A search may finish after the hidden window has been reopened.
+                    reconcile(&mut hits, &previous, &local.peek());
+                    results.set(hits);
                     more.set(next);
                 }
                 Err(e) => error.set(format!("Search failed. {e}")),
@@ -183,22 +308,24 @@ pub fn Catalog(
         let Some(hit) = results.peek().get(selected()).cloned() else {
             return;
         };
-        if adding() || !can_add || hit.listed(&local.peek()).is_some() {
+        if adding() || !can_add() || hit.listed(&local.peek()).is_some() {
             return;
         }
         adding.set(true);
+        desktop::window().set_closable(false);
         error.set(String::new());
         spawn(async move {
             match sync::add_anime(user, hit.media, &status()).await {
                 Ok(entry) => {
-                    local.write().insert(hit.id, entry.status.clone());
+                    Rc::make_mut(&mut local.write()).insert(hit.id, entry.status.clone());
                     latest.set(Some(hit.id));
-                    added.call(entry);
+                    send.call(Action::Added(entry));
                 }
                 Err(e) => error.set(format!(
                     "Could not confirm the addition. Sync your list before retrying. {e}"
                 )),
             }
+            desktop::window().set_closable(true);
             adding.set(false);
         });
     });
@@ -206,14 +333,15 @@ pub fn Catalog(
     let listed = local.read();
     let locked = loading() || adding();
     rsx! {
-        dialog {class:"catalog",id:"catalog",aria_labelledby:"catalog-title",
-            onmounted:move |_|{document::eval("document.getElementById('catalog')?.showModal(); document.getElementById('catalog-query')?.focus()");},
-            oncancel:move |event|{event.prevent_default();if !adding(){close.call(());}},
-            div {class:"catalog-top",
+        crate::AppStyle {}
+        div {class:"catalog",aria_labelledby:"catalog-title",
+            onmounted:move |_|{document::eval("document.getElementById('catalog-query')?.focus()");},
+            onkeydown:move |event|{if event.key()==Key::Escape {event.prevent_default();close.call(());}},
+            div {class:"catalog-top",onmousedown:window::drag,
                 p {class:"eyebrow","ANILIST"}
                 h2 {id:"catalog-title","Find anime"}
-                button {class:"editor-close",aria_label:"Close search", disabled:adding(),onclick:move |_|close.call(()),"×"}
-                form {onsubmit:move |e|{e.prevent_default();search.call((input(),1));},
+                button {class:"editor-close",onmousedown:|e|e.stop_propagation(),aria_label:"Close search", disabled:adding(),onclick:move |_|close.call(()),"×"}
+                form {onmousedown:|e|e.stop_propagation(),onsubmit:move |e|{e.prevent_default();search.call((input(),1));},
                     input {id:"catalog-query",r#type:"search",aria_label:"Search AniList",placeholder:"Search all anime by title…",value:"{input}",disabled:adding(),oninput:move |e|input.set(e.value())}
                     button {class:"primary",r#type:"submit",disabled:locked || input.read().trim().is_empty(),"Search"}
                 }
@@ -256,10 +384,10 @@ pub fn Catalog(
                                 if latest()==Some(hit.id){strong {"Added to {label(s)}"}}
                                 else {strong {"Already on your list · {label(s)}"}}
                                 if listed.contains_key(&hit.id){
-                                    button {class:"subtle",onclick:{let dest=(s.to_owned(),hit.title.clone());move |_|show.call(dest.clone())},"View in list"}
+                                    button {class:"subtle",onclick:{let dest=(s.to_owned(),hit.title.clone());move |_|send.call(Action::View(dest.0.clone(),dest.1.clone()))},"View in list"}
                                 }
                             }
-                        } else if can_add {
+                        } else if can_add() {
                             div {class:"catalog-add",
                                 select {aria_label:"List status",value:"{status}",disabled:adding(),onchange:move |e|status.set(e.value()),
                                     for (key,name) in TABS {option {value:key,selected:key==status(),"{name}"}}
@@ -280,6 +408,7 @@ pub fn Catalog(
                     else {"No anime found for “{term}”. Try another title."}
                 }
             }
+            {window::resize_edges()}
         }
     }
 }
@@ -288,6 +417,23 @@ pub fn Catalog(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reopening_search_clears_deleted_membership_but_keeps_remote_only_entries() {
+        let mut hits = [1, 2, 3].map(|id| {
+            Hit::new(json!({
+                "id": id, "title": {"romaji":"Example"},
+                "mediaListEntry": {"status":"CURRENT"}
+            }))
+            .unwrap()
+        });
+        let previous = Membership::from([(1, "CURRENT".into()), (2, "CURRENT".into())]);
+        let current = Membership::from([(2, "COMPLETED".into())]);
+        reconcile(&mut hits, &previous, &current);
+        assert_eq!(hits[0].listed(&current), None);
+        assert_eq!(hits[1].listed(&current), Some("COMPLETED"));
+        assert_eq!(hits[2].listed(&current), Some("CURRENT"));
+    }
 
     #[test]
     fn library_details_support_old_and_refreshed_media() {

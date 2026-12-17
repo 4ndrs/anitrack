@@ -4,6 +4,7 @@ mod details;
 mod editor;
 mod storage;
 mod sync;
+mod window;
 
 use dioxus::prelude::*;
 use futures_util::StreamExt;
@@ -70,6 +71,12 @@ fn load_library() -> Library {
 
 // Embed the generated stylesheet so a source install needs only the executable.
 const CSS: &str = include_str!("../assets/main.css");
+
+#[component]
+fn AppStyle() -> Element {
+    rsx! { document::Style { "{CSS}" } }
+}
+
 const TABS: [(&str, &str); 6] = [
     ("CURRENT", "Watching"),
     ("COMPLETED", "Completed"),
@@ -289,21 +296,81 @@ fn App() -> Element {
             .is_some_and(|id| Some(id) != owner());
     let locked = busy() || connecting() || needs_sync;
     let pending_count = pending.read().len();
-    let mut catalog = use_signal(|| None::<Rc<catalog::Membership>>);
-    let add_to_library = use_callback(move |entry: Entry| {
-        let mut library = entries.write();
-        let card = card_entry(entry, &mut library.covers);
-        let index = library
-            .entries
-            .partition_point(|e| e.title.to_ascii_lowercase() < card.title.to_ascii_lowercase());
-        library.entries.insert(index, card);
+    let mut catalog = use_signal(|| None::<catalog::SearchWindow>);
+    let mut searching = use_signal(|| false);
+    let user = profile().and_then(|p| p.id);
+    use_effect(move || {
+        let user = profile().and_then(|p| p.id);
+        if catalog
+            .peek()
+            .as_ref()
+            .is_some_and(|child| !child.matches(user))
+        {
+            catalog.set(None);
+            searching.set(false);
+        }
     });
-    let view_list = use_callback(move |(status, title): (String, String)| {
-        search.set(title);
-        limit.set(BATCH);
-        tab.set(status);
-        catalog.set(None);
-    });
+    let actions = use_coroutine(
+        move |mut rx: UnboundedReceiver<catalog::Action>| async move {
+            while let Some(action) = rx.next().await {
+                match action {
+                    catalog::Action::Added(entry) => {
+                        let mut library = entries.write();
+                        let card = card_entry(entry, &mut library.covers);
+                        let index = library.entries.partition_point(|e| {
+                            e.title.to_ascii_lowercase() < card.title.to_ascii_lowercase()
+                        });
+                        library.entries.insert(index, card);
+                        continue;
+                    }
+                    catalog::Action::View(status, title) => {
+                        search.set(title);
+                        limit.set(BATCH);
+                        tab.set(status);
+                    }
+                    catalog::Action::Hide => {}
+                }
+                if let Some(child) = catalog.peek().as_ref() {
+                    child.hide();
+                }
+                searching.set(false);
+                dioxus::desktop::window().set_focus();
+            }
+        },
+    );
+    let open_catalog = move |_| {
+        if searching() {
+            if let Some(child) = catalog.peek().as_ref() {
+                child.focus();
+            }
+            return;
+        }
+        searching.set(true);
+        let snapshot = catalog::Snapshot {
+            user,
+            can_add: !locked && user.is_some(),
+            known: if needs_sync {
+                Default::default()
+            } else {
+                Rc::new(catalog::membership(&entries.peek().entries))
+            },
+        };
+        if catalog
+            .peek()
+            .as_ref()
+            .is_some_and(|child| child.reopen(snapshot.clone()))
+        {
+            return;
+        }
+        spawn(async move {
+            let child = catalog::SearchWindow::create(snapshot, actions.tx()).await;
+            if child.is_none() {
+                searching.set(false);
+                message.set("Could not open Find anime. Please try again.".into());
+            }
+            catalog.set(child);
+        });
+    };
     let selected = tab();
     let query = search().to_lowercase();
     let snapshot = entries.read();
@@ -315,7 +382,7 @@ fn App() -> Element {
         })
         .collect();
     rsx! {
-        document::Style { "{CSS}" }
+        AppStyle {}
         header { class: "header",
             onmousedown: move |event| {
                 if event.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary) {
@@ -335,9 +402,9 @@ fn App() -> Element {
                 onmousedown: move |event| event.stop_propagation(),
                 ondoubleclick: move |event| event.stop_propagation(),
                 span { class: "sync-label", title: "{message}", "{message}" }
-                button { class: "subtle", disabled: connecting(), onclick: move |_| account_open.toggle(), "Account" }
+                button { class: "subtle", disabled: searching() || connecting(), onclick: move |_| account_open.toggle(), "Account" }
                 button { class: "primary",
-                    disabled: busy() || connecting() || sending()>0 || profile.read().is_none(),
+                    disabled: searching() || busy() || connecting() || sending()>0 || profile.read().is_none(),
                     onclick: move |_| async move {
                         busy.set(true); message.set("Syncing your list…".into());
                         match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
@@ -362,14 +429,10 @@ fn App() -> Element {
                 entry, user, saved, removed, close: move |_|editing.set(None)
             }
         }
-        if let Some(known)=catalog(){
-            catalog::Catalog {
-                known, user:profile().and_then(|p|p.id),
-                can_add:!locked && profile().and_then(|p|p.id).is_some(),
-                close:move |_|catalog.set(None), added:add_to_library,show:view_list
-            }
+        if searching() {
+            div {class:"catalog-backdrop", onclick:open_catalog}
         }
-        div { class: "list-scroll",
+        div { class: "list-scroll", "inert": searching().then_some(""),
             main { class: "container",
                 div { class: "page-head relative", div {
                     p { class: "eyebrow", "YOUR ANIME" }
@@ -384,7 +447,7 @@ fn App() -> Element {
                     }
                 }
                     button {class:"primary find-anime",disabled:busy() || connecting() || sending()>0,
-                        onclick:move |_|catalog.set(Some(Rc::new(if needs_sync {Default::default()} else {catalog::membership(&entries.peek().entries)}))),
+                        onclick:open_catalog,
                         svg {view_box:"0 0 24 24",width:"18",height:"18",stroke:"currentColor",stroke_width:"2.3",fill:"none",stroke_linecap:"round",
                             circle {cx:"10",cy:"10",r:"7"}
                             path {d:"M15 15l6 6"}

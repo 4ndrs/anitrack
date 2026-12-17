@@ -77,9 +77,19 @@ body:has(dialog[open]) .list-scroll{overflow:hidden}
 .page-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
 .find-anime{display:inline-flex;align-items:center;gap:9px;padding:12px 18px}
 .find-anime:hover:enabled,.catalog .primary:hover:enabled{background:#80d2ff}
-.catalog{color-scheme:dark;position:fixed;inset:0;margin:auto;padding:0;width:min(940px,94vw);max-width:94vw;max-height:92vh;border:none;border-radius:10px;color:#c9d7e3;background:#151f2e;box-shadow:0 24px 80px #0009;overscroll-behavior:contain}
-.catalog::backdrop{background:#020811c9}
-.catalog-top{padding:24px 28px;background:linear-gradient(112deg,#203b55,#162537)}
+.catalog{color-scheme:dark;position:fixed;inset:0;display:flex;flex-direction:column;color:#c9d7e3;background:#151f2e;overscroll-behavior:contain}
+.catalog-backdrop{position:fixed;inset:var(--header-height) 0 0;background:#020811c9;z-index:10}
+body:has(.catalog-backdrop) .header::after{content:"";position:absolute;inset:0;background:#020811c9;pointer-events:none}
+.resize-edge{position:fixed;z-index:2}
+.resize-edge.n,.resize-edge.s{left:0;right:0;height:5px;cursor:ns-resize}
+.resize-edge.e,.resize-edge.w{top:0;bottom:0;width:5px;cursor:ew-resize}
+.resize-edge:is(.nw,.ne,.sw,.se){width:9px;height:9px;cursor:nwse-resize}
+.resize-edge:is(.ne,.sw){cursor:nesw-resize}
+.resize-edge:is(.n,.nw,.ne){top:0}
+.resize-edge:is(.s,.sw,.se){bottom:0}
+.resize-edge:is(.w,.nw,.sw){left:0}
+.resize-edge:is(.e,.ne,.se){right:0}
+.catalog-top{user-select:none;-webkit-user-select:none;padding:24px 28px;background:linear-gradient(112deg,#203b55,#162537)}
 .catalog-top .eyebrow{margin:0;color:#7acfff}
 .catalog-top h2{font-size:24px;font-weight:700;color:#eef6ff;margin:3px 0 16px}
 .catalog-top form,.catalog-add,.catalog-pages{display:flex;align-items:center;gap:10px}
@@ -88,7 +98,7 @@ body:has(dialog[open]) .list-scroll{overflow:hidden}
 .catalog .primary{height:42px;padding:0 20px;white-space:nowrap}
 .catalog-empty,.catalog-error{padding:30px;text-align:center;margin:0;color:#a6bacf}
 .catalog-error{color:#ffa4b1;padding:16px}
-.catalog-layout{display:grid;grid-template-columns:36% minmax(0,1fr);height:clamp(340px,calc(88vh - 164px),590px)}
+.catalog-layout{display:grid;grid-template-columns:36% minmax(0,1fr);flex:1;min-height:0}
 .catalog-list{display:flex;min-height:0;flex-direction:column;background:#101b29;border-right:1px solid #273648}
 .catalog-scroll,.catalog-info{overflow-y:auto;scrollbar-color:#38506a transparent;scrollbar-width:thin}
 .catalog-scroll{flex:1;padding:8px}
