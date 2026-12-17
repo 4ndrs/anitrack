@@ -13,6 +13,7 @@ struct Account {
     token: String,
     user_id: Option<i64>,
     username: Option<String>,
+    avatar_url: Option<String>,
 }
 
 impl Account {
@@ -22,6 +23,7 @@ impl Account {
             token: secret,
             user_id: None,
             username: None,
+            avatar_url: None,
         })
     }
 }
@@ -33,6 +35,7 @@ fn credentials() -> AppResult<keyring::Entry> {
 #[derive(Clone, PartialEq)]
 pub struct Profile {
     pub name: Option<String>,
+    pub avatar_url: Option<String>,
     pub id: Option<i64>,
 }
 
@@ -40,13 +43,17 @@ pub fn saved_profile() -> Option<Profile> {
     let account = Account::decode(credentials().ok()?.get_password().ok()?);
     Some(Profile {
         name: account.username,
+        avatar_url: account.avatar_url,
         id: account.user_id,
     })
 }
 
 async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
     let response = api
-        .request("account", json!({"query":"query { Viewer { id name } }"}))
+        .request(
+            "account",
+            json!({"query":"query { Viewer { id name avatar { medium } } }"}),
+        )
         .await?;
     let owner: Owner = serde_json::from_value(response["data"]["Viewer"].clone())?;
     if owner.id <= 0 || owner.name.trim().is_empty() {
@@ -87,10 +94,12 @@ async fn verify_and_save(
         token: api.token.into(),
         user_id: Some(owner.id),
         username: Some(owner.name),
+        avatar_url: owner.avatar.and_then(|a| a.medium),
     };
     save(&serde_json::to_string(&account)?)?;
     Ok(Profile {
         name: account.username,
+        avatar_url: account.avatar_url,
         id: account.user_id,
     })
 }
@@ -428,15 +437,17 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
     } else {
         viewer(&mut api).await?.id
     };
-    let (mut records, name) = fetch_index(&mut api, user_id).await?;
+    let (mut records, owner) = fetch_index(&mut api, user_id).await?;
+    let avatar_url = owner.avatar.and_then(|a| a.medium);
     // Backfill older credentials and pick up renames without another API request.
-    if account.username.as_ref() != Some(&name)
+    if (account.username.as_ref() != Some(&owner.name) || account.avatar_url != avatar_url)
         && key.get_password().ok().as_ref() == Some(&original)
     {
         let updated = Account {
             token: account.token.clone(),
             user_id: Some(user_id),
-            username: Some(name),
+            username: Some(owner.name),
+            avatar_url,
         };
         if key.set_password(&serde_json::to_string(&updated)?).is_err() {
             eprintln!("[sync] Could not update cached profile");
@@ -511,7 +522,7 @@ async fn download_cover(client: &Client, url: &str) -> Option<String> {
 
 const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
     MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500, sort: MEDIA_ID) {
-        user { id name }
+        user { id name avatar { medium } }
         hasNextChunk
         lists { entries { id mediaId status progress EDIT_FIELDS } }
     }
@@ -537,7 +548,13 @@ struct Collection {
 }
 
 #[derive(serde::Deserialize)]
+struct Avatar {
+    medium: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
 struct Owner {
+    avatar: Option<Avatar>,
     id: i64,
     name: String,
 }
@@ -558,7 +575,7 @@ struct Record {
     progress: i32,
 }
 
-async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<(HashMap<i32, Record>, String)> {
+async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<(HashMap<i32, Record>, Owner)> {
     let mut records = HashMap::new();
     for chunk in 1.. {
         let response = api
@@ -584,7 +601,7 @@ async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<(HashMap<i32,
             }
         }
         if !collection.has_next_chunk {
-            return Ok((records, collection.user.name));
+            return Ok((records, collection.user));
         }
         if before == records.len() {
             return Err("AniList pagination did not advance".into());
@@ -822,7 +839,10 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
-            for viewer in [Value::Null, json!({"id":8,"name":"Example"})] {
+            for viewer in [
+                Value::Null,
+                json!({"id":8,"name":"Example","avatar":{"medium":"https://example.org/avatar.jpg"}}),
+            ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(&socket);
                 let mut size = 0;
@@ -858,6 +878,10 @@ mod tests {
                     let result = verify_and_save(&mut api, |secret| {
                         let account = Account::decode(secret.into());
                         assert_eq!(account.username.as_deref(), Some("Example"));
+                        assert_eq!(
+                            account.avatar_url.as_deref(),
+                            Some("https://example.org/avatar.jpg")
+                        );
                         stored_id = account.user_id;
                         Ok(())
                     })
@@ -997,6 +1021,7 @@ mod tests {
             token: String::new(),
             user_id: Some(42),
             username: None,
+            avatar_url: None,
         };
         assert_eq!(
             Account::decode(serde_json::to_string(&cached).unwrap()).user_id,
@@ -1052,12 +1077,13 @@ mod tests {
                     next: start,
                     report: &mut |_| {},
                 };
-                let (entries, name) =
+                let (entries, owner) =
                     tokio::time::timeout(Duration::from_secs(8), fetch_index(&mut api, 1))
                         .await
                         .unwrap()
                         .unwrap();
-                assert_eq!(name, "Example");
+                assert_eq!(owner.name, "Example");
+                assert!(owner.avatar.is_none());
                 assert_eq!(entries.len(), 2);
                 assert_eq!(entries[&1].id, 1);
                 assert_eq!(entries[&2].id, 2);

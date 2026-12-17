@@ -350,6 +350,11 @@ fn App() -> Element {
                 button { class: "window-close", title: "Close", aria_label: "Close", onclick: |_| dioxus::desktop::window().close(), "×" }
             }
         }
+        if account_open() {
+            AccountDrawer { profile, connecting, busy: busy() || sending()>0, full, message,
+                close: move |_| account_open.set(false)
+            }
+        }
         details::DetailsLayer { viewing }
         if let (Some(entry), Some(user)) = (editing(), owner()) {
             editor::EntryEditor {
@@ -366,9 +371,6 @@ fn App() -> Element {
         }
         div { class: "list-scroll",
             main { class: "container",
-                if account_open() {
-                    AccountPanel { profile, connecting, busy: busy() || sending()>0, full, message }
-                }
                 div { class: "page-head relative", div {
                     p { class: "eyebrow", "YOUR ANIME" }
                     h1 { "My list" }
@@ -472,6 +474,49 @@ fn AnimeCard(
 }
 
 #[component]
+fn AccountDrawer(
+    profile: Signal<Option<sync::Profile>>,
+    connecting: Signal<bool>,
+    busy: bool,
+    full: Signal<bool>,
+    message: Signal<String>,
+    close: Callback<()>,
+) -> Element {
+    let mut closing = use_signal(|| false);
+    let mut dismiss = move || {
+        if !connecting() {
+            closing.set(true);
+        }
+    };
+    rsx! {
+        dialog {
+            id: "account", class: "details", class: if closing() { "leaving" },
+            aria_label: "Account",
+            onmounted: |_| { document::eval("document.getElementById('account')?.showModal()"); },
+            oncancel: move |event| { event.prevent_default(); dismiss(); },
+            onclick: move |_| dismiss(),
+            div { class: "details-pane account-pane",
+                onclick: |event| event.stop_propagation(),
+                onanimationend: move |_| {
+                    if closing() {
+                        document::eval("document.getElementById('account')?.close()");
+                        close.call(());
+                    }
+                },
+                div { class: "details-bar",
+                    span { class: "eyebrow", "ACCOUNT" }
+                    button { class: "window-close", aria_label: "Close account", disabled: connecting(),
+                        onclick: move |_| dismiss(), "×" }
+                }
+                div { class: "details-scroll", tabindex: "0",
+                    AccountPanel { profile, connecting, busy: busy || closing(), full, message }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn AccountPanel(
     mut profile: Signal<Option<sync::Profile>>,
     mut connecting: Signal<bool>,
@@ -488,11 +533,20 @@ fn AccountPanel(
         section { class: "account",
             if let Some(current) = profile() {
                 div { class: "account-summary",
+                    if let Some(url) = current.avatar_url {
+                        img { key: "{url}", src: url, alt: "", referrerpolicy: "no-referrer",
+                            onerror: move |_| {
+                                if let Some(current) = profile.write().as_mut() {
+                                    current.avatar_url = None;
+                                }
+                            }
+                        }
+                    }
                     div {
                         p { class: "eyebrow", "ANILIST" }
                         h2 {
                             if let Some(name) = current.name {
-                                "Connected as {name}"
+                                "{name}"
                             } else if let Some(id) = current.id {
                                 "Connected to AniList · ID {id}"
                             } else {
@@ -500,13 +554,12 @@ fn AccountPanel(
                             }
                         }
                     }
-                    if !switching() {
-                        button { class: "subtle", disabled: locked, onclick: move |_| switching.set(true),
-                            "Connect another account"
-                        }
-                    }
                 }
                 if !switching() {
+                    button { class: "subtle", disabled: locked, onclick: move |_| switching.set(true),
+                        "Connect another account"
+                    }
+                    h3 { "Sync options" }
                     label { class: "refresh-option",
                         input { r#type: "checkbox", checked: full(), disabled: locked, onchange: move |e| full.set(e.checked()) }
                         "Refresh all anime details on next sync"

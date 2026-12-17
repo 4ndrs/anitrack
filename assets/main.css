@@ -426,7 +426,6 @@ h1 {
   background: #151f2e;
   padding: 24px;
   border-radius: 6px;
-  margin-bottom: 45px;
 }
 .account a {
   color: #3db4f2;
@@ -482,12 +481,44 @@ h1 {
 body:has(dialog[open]) .list-scroll {
   overflow: hidden;
 }
+.details-pane.account-pane {
+  --pane-offset: -100%;
+  margin-left: 0;
+  box-shadow: 16px 0 56px #02081166;
+}
 .account-summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
-  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.account-summary img {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.account h2 {
+  font-size: 20px;
+  font-weight: 700;
+}
+.account p {
+  margin: 12px 0;
+}
+.account .connect-row {
+  flex-direction: column;
+}
+.account .connect-row input {
+  min-width: 0;
+  width: 100%;
+  flex: auto;
+}
+.account button {
+  width: 100%;
+}
+.account input[type=checkbox] {
+  accent-color: #3db4f2;
 }
 .account-summary h2 {
   margin: 4px 0 0;
@@ -1068,12 +1099,12 @@ body:has(dialog[open]) .list-scroll {
 }
 @keyframes details-in {
   from {
-    transform: translateX(100%);
+    transform: translateX(var(--pane-offset,100%));
   }
 }
 @keyframes details-out {
   to {
-    transform: translateX(100%);
+    transform: translateX(var(--pane-offset,100%));
   }
 }
 @keyframes details-dim {
