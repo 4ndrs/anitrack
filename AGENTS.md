@@ -34,6 +34,24 @@ AniList library and keeps the last synced list and covers available offline.
 - Explain important trade-offs in plain language. Summarize what changed,
   which checks ran, and anything that still needs verification.
 
+## README screenshots
+
+- Pair each user-facing feature with a screenshot immediately after the
+  instructions it illustrates. Use descriptive alt text and relative links
+  to stable, lowercase PNG filenames under `docs/previews/`.
+- Use the Completed tab for library views. Keep the same window size and
+  search term across related steps where practical. Show the relevant
+  control or dialog clearly at GitHub reading width.
+- Capture only the app in an isolated demo session. Use fictional account
+  details and sample notes. Keep credentials, account IDs, avatars and
+  private data out of images. Use real library titles and covers only
+  with permission. Never submit changes to a live account for screenshots.
+- When UI or behavior changes, check the affected README text and images
+  together. Update stale examples when possible. In the handoff, suggest
+  specific new or replacement shots for any gaps, naming the feature,
+  image and state to capture. Verify links and inspect the rendered images
+  for readability and privacy before publishing.
+
 ## Verify your work
 
 - For Rust changes, run `cargo check` and `cargo test`. Use `cargo fmt --check`

@@ -2,6 +2,8 @@
 
 A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. List edits are sent to AniList.
 
+![Completed tab with cached covers and episode counts](docs/previews/library.png)
+
 See [Install and release AniTrack](docs/releases.md) for Linux AppImage, macOS DMG, Gentoo source builds and GitHub Actions.
 
 ## Run
@@ -21,6 +23,8 @@ account**. Cancel keeps your current connection. Connect replaces the saved
 credentials only after AniList verifies the new token. The previous library
 remains visible until you sync the new account.
 
+![Account panel with the client ID and access token fields empty](docs/previews/connect.png)
+
 The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. List refreshes are manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
 
 ## Find and add anime
@@ -30,11 +34,18 @@ covers the AniList anime catalog and requires an internet connection. Select
 a result to preview it. The Search field above your own cards still filters
 the current tab offline.
 
+![Local search for Fate in the Completed tab](docs/previews/search.png)
+
 After connecting and syncing your account, choose a status (Planning by
 default) and select **Add to list**. AniTrack waits for AniList to confirm
-the addition, then caches it locally. **View in list** opens the matching tab
-filtered by title. If the result is already on AniList but missing locally,
+the addition, then caches it locally.
+
+![Find anime results with Planning selected and Add to list available](docs/previews/catalog.png)
+
+**View in list** opens the matching tab filtered by title. If the result is already on AniList but missing locally,
 select **Sync list** to import it.
+
+![A completed catalog result with the View in list button](docs/previews/listed.png)
 
 ## Incremental sync
 
@@ -47,6 +58,8 @@ For fresh catalog information on existing titles (such as episode totals,
 scores or artwork), open **Account**, check **Refresh all anime details on next
 sync**, then select **Sync list**. Unchanged cover URLs retain their cached images.
 
+![Account panel with Refresh all anime details on next sync checked](docs/previews/sync.png)
+
 ## Anime details
 
 Click a cover in My list to open a scrollable details pane. Click outside
@@ -56,11 +69,15 @@ For older libraries, enable **Refresh all anime details on next sync** in
 Account and select **Sync list** once to populate available synopses and
 studio information.
 
+![Fate/Apocrypha details with completed progress, score and synopsis](docs/previews/details.png)
+
 ## Episode progress
 
 After upgrading, select **Sync list** once to associate the cached library
 with your AniList account. Hover over a cover or tab to the circular controls.
 Use **−** and **+** to adjust episodes. This does not change the watch status.
+
+![Episode controls and edit pencil on a completed title](docs/previews/progress.png)
 
 AniTrack saves each change in SQLite before sending the new episode count to
 AniList. Amber progress means the edit is awaiting confirmation. If the upload
@@ -75,6 +92,8 @@ Hover over a cover and select the pencil to edit status, episode progress,
 score (0–10 in tenths), start and finish dates, total rewatches and multiline
 notes. Save queues only changed fields. Cancel discards the draft.
 
+![Entry editor showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
+
 Sync once to cache all existing notes and other personal fields for offline
 editing. Before that first sync, opening an entry fetches its missing fields
 from AniList. Notes are stored in the local SQLite database. Failed saves
@@ -82,6 +101,8 @@ remain queued for **Sync list**, alongside any pending episode change.
 
 **Delete** requires confirmation and an online connection. It removes the
 entry from AniList and then clears its local data and pending edits.
+
+![Confirmation asking whether to remove Fate/Apocrypha from AniList](docs/previews/delete.png)
 
 ## Personal data and backups
 
