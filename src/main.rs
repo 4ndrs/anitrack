@@ -122,11 +122,17 @@ fn main() {
         .launch(App);
 }
 
-fn use_window_size() {
+fn use_window_size() -> Callback<()> {
     use dioxus::desktop::{self, WindowEvent, tao::event::Event};
 
     let window = desktop::use_window();
-    let mut pending: Option<(dioxus::dioxus_core::Task, (u32, u32))> = None;
+    let mut pending = use_signal(|| None::<(dioxus::dioxus_core::Task, (u32, u32))>);
+    let flush = use_callback(move |()| {
+        if let Some((task, dimensions)) = pending.write().take() {
+            task.cancel();
+            storage::save_window_size(dimensions);
+        }
+    });
     desktop::use_wry_event_handler(move |event, _| {
         let Event::WindowEvent {
             window_id, event, ..
@@ -148,29 +154,31 @@ fn use_window_size() {
                     return;
                 }
                 // Avoid a database write while the user drags a window edge.
-                if let Some((task, _)) = pending.take() {
+                if let Some((task, _)) = pending.write().take() {
                     task.cancel();
                 }
                 let task = spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    pending.set(None);
                     storage::save_window_size(dimensions);
                 });
-                pending = Some((task, dimensions));
+                pending.set(Some((task, dimensions)));
             }
-            WindowEvent::CloseRequested => {
-                if let Some((task, dimensions)) = pending.take() {
-                    task.cancel();
-                    storage::save_window_size(dimensions);
-                }
-            }
+            WindowEvent::CloseRequested => flush.call(()),
             _ => {}
         }
     });
+
+    // DesktopContext::close bypasses the native CloseRequested event.
+    use_callback(move |()| {
+        flush.call(());
+        desktop::window().close();
+    })
 }
 
 #[component]
 fn App() -> Element {
-    use_window_size();
+    let close_window = use_window_size();
     let mut entries = use_signal(load_library);
     dioxus::desktop::use_asset_handler("covers", move |request, responder| {
         let data = entries.peek().covers.get(request.uri().path());
@@ -234,7 +242,7 @@ fn App() -> Element {
         {
             return;
         }
-        dioxus::desktop::window().close();
+        close_window.call(());
     });
     #[cfg(target_os = "macos")]
     dioxus::desktop::use_muda_event_handler(move |event| {
@@ -287,7 +295,7 @@ fn App() -> Element {
                     }
                     editor::Outcome::Closed => {}
                     editor::Outcome::Quit => {
-                        dioxus::desktop::window().close();
+                        close_window.call(());
                         continue;
                     }
                 }
