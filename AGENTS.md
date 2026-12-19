@@ -93,3 +93,16 @@ Use the five default triage labels. See `docs/agents/triage-labels.md`.
 ### Domain docs
 
 AniTrack uses a single-context layout. See `docs/agents/domain.md`.
+
+### Feature and fix PRs
+
+- Work on one GitHub issue per branch and PR. Use a separate worktree for
+  parallel work or an occupied checkout. Use signed Conventional Commits.
+- Include `Closes #N`, behavior changes, checks run and pending desktop tests
+  in the PR. Add `needs-testing` after Linux and macOS checks pass.
+- Only the owner applies `tested` or `changes-requested`. The approval
+  workflow records the tested commit and clears stale approvals on updates,
+  reopening or requested changes. Remove `tested` before pushing revisions.
+- Merge only on explicit instruction. Check the owner label event, recorded
+  SHA and passing CI against the current revision. Use `--match-head-commit`
+  and recheck integration after each merge in a batch.
