@@ -96,6 +96,9 @@ AniTrack uses a single-context layout. See `docs/agents/domain.md`.
 
 ### Feature and fix PRs
 
+- Run PR jobs only for owner-authored branches in this repository. Review
+  external PRs manually and require fork approval for all external contributors.
+  Linux checks also run on main pushes and through the packaging workflow.
 - Work on one GitHub issue per branch and PR. Use a separate worktree for
   parallel work or an occupied checkout. Use signed Conventional Commits.
 - Include `Closes #N`, behavior changes, checks run and pending desktop tests
