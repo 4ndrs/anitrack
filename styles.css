@@ -72,6 +72,8 @@ body:has(dialog[open]) .list-scroll{overflow:hidden}
 .editor-body input,.editor-body select,.editor-body textarea{width:100%;min-width:0;background:#0b1622;border:1px solid transparent;border-radius:5px;padding:10px 12px;color:#d9e6f4;font:inherit;line-height:1.5}
 .editor-body input,.editor-body select{height:43px}
 .editor-body :is(input,select,textarea):focus{outline:2px solid #3db4f2}
+/* WebKit displays today for an empty date. Reveal the segments for keyboard entry. */
+.editor-body input[type=date][data-empty=true]:not(:focus)::-webkit-datetime-edit{opacity:0}
 .editor-placeholder{border-radius:5px;background:#243449}
 .entry-editor .placeholder-title{width:45%;height:25px}
 .placeholder-field{margin-top:29px;height:43px}

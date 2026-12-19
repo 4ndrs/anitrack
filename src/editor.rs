@@ -509,11 +509,19 @@ fn EditForm(
                     input {r#type:"number",min:"0",max:total.map(|n|n.to_string()),required:true,value:"{d.progress}",oninput:move |e|change(|d| &mut d.progress,e.value())}
                 }
                 label {"Start date"
-                    input {r#type:"date",value:"{d.start}",oninput:move |e|change(|d| &mut d.start,e.value())}
+                    input {
+                        r#type:"date",value:"{d.start}",
+                        "data-empty":d.start.is_empty().to_string(),
+                        oninput:move |e|change(|d| &mut d.start,e.value())
+                    }
                     if partial_start {small {"Partial date kept unless replaced"}}
                 }
                 label {"Finish date"
-                    input {r#type:"date",value:"{d.finish}",oninput:move |e|change(|d| &mut d.finish,e.value())}
+                    input {
+                        r#type:"date",value:"{d.finish}",
+                        "data-empty":d.finish.is_empty().to_string(),
+                        oninput:move |e|change(|d| &mut d.finish,e.value())
+                    }
                     if partial_finish {small {"Partial date kept unless replaced"}}
                 }
                 label {"Total rewatches"
@@ -589,6 +597,28 @@ mod tests {
         assert_eq!(
             Value::Object(d.changes(&before, None).unwrap()),
             json!({"notes":""})
+        );
+    }
+
+    #[test]
+    fn unrelated_edits_preserve_partial_and_missing_dates() {
+        let mut before = draft();
+        before.start = date_string(&json!({"year":2025,"month":2,"day":null}));
+        before.finish = date_string(&Value::Null);
+        assert!(before.start.is_empty() && before.finish.is_empty());
+
+        let mut edited = before.clone();
+        edited.notes.clear();
+        assert_eq!(
+            Value::Object(edited.changes(&before, None).unwrap()),
+            json!({"notes":""})
+        );
+
+        before.finish = "2025-02-01".into();
+        edited.notes = before.notes.clone();
+        assert_eq!(
+            Value::Object(edited.changes(&before, None).unwrap()),
+            json!({"completedAt":{"year":null,"month":null,"day":null}})
         );
     }
 

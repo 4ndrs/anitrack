@@ -794,6 +794,9 @@ body:has(dialog[open]) .list-scroll {
 .editor-body :is(input,select,textarea):focus {
   outline: 2px solid #3db4f2;
 }
+.editor-body input[type=date][data-empty=true]:not(:focus)::-webkit-datetime-edit {
+  opacity: 0;
+}
 .editor-placeholder {
   border-radius: 5px;
   background: #243449;
