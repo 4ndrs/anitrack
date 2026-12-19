@@ -2,7 +2,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: ['**']
+    branches: [main]
   workflow_call:
 
 permissions:
@@ -10,6 +10,11 @@ permissions:
 
 jobs:
   checks:
+    # Packaging reuses these checks on tag pushes and manual dispatch.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.user.login == github.repository_owner &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -32,7 +37,10 @@ jobs:
       - run: cargo test --locked
 
   macos:
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: macos-15
     timeout-minutes: 45
     steps:
