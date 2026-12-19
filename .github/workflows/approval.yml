@@ -1,0 +1,35 @@
+name: Record manual testing
+on:
+  pull_request_target:
+    types: [labeled, synchronize, reopened]
+permissions:
+  pull-requests: write
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    if: github.event.action != 'labeled' || github.event.label.name == 'tested' || github.event.label.name == 'changes-requested'
+    steps:
+      # Never check out or execute PR code in this privileged workflow.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OWNER: ${{ github.repository_owner }}
+          SENDER: ${{ github.event.sender.login }}
+          LABEL: ${{ github.event.label.name }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          set -eu
+          endpoint="repos/$REPO/issues/$NUMBER"
+          current=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)
+          if [[ "$ACTION" == labeled && "$LABEL" == tested && "$SENDER" == "$OWNER" && "$current" == "$HEAD_SHA" ]]; then
+            gh api "$endpoint/comments" -f body="Owner tested commit $HEAD_SHA. Workflow run $GITHUB_RUN_ID."
+            for label in needs-testing changes-requested; do
+              if gh api "$endpoint/labels" --jq '.[].name' | grep -Fxq "$label"; then
+                gh api -X DELETE "$endpoint/labels/$label"
+              fi
+            done
+          elif gh api "$endpoint/labels" --jq '.[].name' | grep -Fxq tested; then
+            gh api -X DELETE "$endpoint/labels/tested"
+          fi
