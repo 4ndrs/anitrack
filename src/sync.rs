@@ -348,12 +348,16 @@ fn mutation(edit: &storage::Edit) -> AppResult<Value> {
         args.push_str(&format!(", {key}: ${key}"));
     }
     variables.insert("id".into(), json!(edit.id));
-    let query =
-        format!("mutation ({defs}) {{ SaveMediaListEntry({args}) {{ id userId progress }} }}");
+    let query = format!(
+        "mutation ({defs}) {{ SaveMediaListEntry({args}) {{ id userId progress status repeat }} }}"
+    );
     Ok(json!({"query":query,"variables":variables}))
 }
 
-async fn upload(api: &mut Api<'_>, edit: &storage::Edit) -> AppResult<()> {
+async fn upload(
+    api: &mut Api<'_>,
+    edit: &storage::Edit,
+) -> AppResult<Option<storage::ProgressResult>> {
     let body = mutation(edit)?;
     let check_progress = body["variables"].get("progress").is_some();
     let response = api.send("list edit", body, 0).await?;
@@ -364,10 +368,16 @@ async fn upload(api: &mut Api<'_>, edit: &storage::Edit) -> AppResult<()> {
     {
         return Err("AniList did not confirm the requested edit".into());
     }
-    Ok(())
+    if check_progress {
+        return Ok(Some(serde_json::from_value(saved.clone())?));
+    }
+    Ok(None)
 }
 
-pub async fn send_edit(edit: storage::Edit, next: &mut Instant) -> AppResult<()> {
+pub async fn send_edit(
+    edit: &storage::Edit,
+    next: &mut Instant,
+) -> AppResult<Option<storage::ProgressResult>> {
     let account = Account::decode(credentials()?.get_password()?);
     if account.user_id != Some(edit.user_id) {
         return Err("Sync the correct account first".into());
@@ -383,10 +393,9 @@ pub async fn send_edit(edit: storage::Edit, next: &mut Instant) -> AppResult<()>
         next: *next,
         report: &mut |_| {},
     };
-    let result = upload(&mut api, &edit).await;
+    let result = upload(&mut api, edit).await;
     *next = api.next;
-    result?;
-    storage::acknowledge(edit)
+    result
 }
 
 // Reconcile against the fetched snapshot before planning local writes. A response
@@ -395,15 +404,15 @@ async fn retry_edits(
     api: &mut Api<'_>,
     records: &mut HashMap<i32, Record>,
     edits: Vec<storage::Edit>,
-    mut confirm: impl FnMut(storage::Edit) -> AppResult<()>,
+    mut confirm: impl FnMut(&storage::Edit, Option<&storage::ProgressResult>) -> AppResult<()>,
 ) -> AppResult<()> {
     for edit in edits {
         let Some(record) = records.get_mut(&edit.id) else {
             // Never recreate an entry removed on AniList.
             continue;
         };
-        if edit.patch.is_some() || record.progress != edit.progress {
-            upload(api, &edit).await?;
+        let saved = if edit.patch.is_some() || record.progress != edit.progress {
+            let saved = upload(api, &edit).await?;
             for (key, value) in edit.values()? {
                 match key.as_str() {
                     "progress" => record.progress = edit.progress,
@@ -413,8 +422,20 @@ async fn retry_edits(
                     }
                 }
             }
-        }
-        confirm(edit)?;
+            if let Some(saved) = &saved {
+                record.status.clone_from(&saved.status);
+                record.fields.insert("repeat".into(), saved.repeat.into());
+            }
+            saved
+        } else {
+            Some(storage::ProgressResult {
+                status: record.status.clone(),
+                repeat: serde_json::from_value(
+                    record.fields.get("repeat").cloned().unwrap_or_default(),
+                )?,
+            })
+        };
+        confirm(&edit, saved.as_ref())?;
     }
     Ok(())
 }
@@ -453,11 +474,18 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
             eprintln!("[sync] Could not update cached profile");
         }
     }
+    // A later upload or detail request can fail. Persist each success immediately.
+    let same_library = storage::library_owner() == Some(user_id);
     retry_edits(
         &mut api,
         &mut records,
         storage::pending(user_id)?,
-        storage::acknowledge,
+        |edit, saved| {
+            if !storage::acknowledge(edit, saved.filter(|_| same_library))? {
+                return Err("Pending edit changed during sync".into());
+            }
+            Ok(())
+        },
     )
     .await?;
     let (mut changes, needed) = plan(records, storage::states()?, full);
@@ -737,13 +765,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_progress_is_retried_without_changing_other_fields() {
+    fn retried_progress_applies_anilist_completion_and_rewatch_count() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             for result in [
                 json!({"errors":[{"message":"unavailable"}]}),
-                json!({"data":{"SaveMediaListEntry":{"id":17,"userId":4,"progress":6}}}),
+                json!({"data":{"SaveMediaListEntry":{"id":17,"userId":4,"progress":6,"status":"COMPLETED","repeat":3}}}),
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(&socket);
@@ -761,7 +789,7 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 let request: Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(request["variables"], json!({"id":17,"progress":6}));
-                assert!(!request["query"].as_str().unwrap().contains("status"));
+                assert!(request["query"].as_str().unwrap().contains("status repeat"));
                 write!(
                     socket,
                     "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{result}"
@@ -799,29 +827,32 @@ mod tests {
                     report: &mut |_| {},
                 };
                 let mut confirmed = vec![];
+                let mut confirm = |e: &storage::Edit, result: Option<&storage::ProgressResult>| {
+                    let result = result.unwrap();
+                    confirmed.push((e.id, result.status.clone(), result.repeat));
+                    Ok(())
+                };
                 assert!(
-                    retry_edits(&mut api, &mut records, vec![edit.clone()], |e| {
-                        confirmed.push(e);
-                        Ok(())
-                    })
-                    .await
-                    .is_err()
+                    retry_edits(&mut api, &mut records, vec![edit.clone()], &mut confirm)
+                        .await
+                        .is_err()
                 );
-                assert!(confirmed.is_empty());
                 assert_eq!(records[&17].progress, 5);
                 api.next = Instant::now();
-                retry_edits(&mut api, &mut records, vec![edit.clone()], |e| {
-                    confirmed.push(e);
-                    Ok(())
-                })
-                .await
-                .unwrap();
-                assert_eq!(confirmed, [edit.clone()]);
-                assert_eq!(records[&17].progress, 6);
-                // After a lost response, an already matching snapshot needs no network call.
-                retry_edits(&mut api, &mut records, vec![edit.clone()], |_| Ok(()))
+                retry_edits(&mut api, &mut records, vec![edit.clone()], &mut confirm)
                     .await
                     .unwrap();
+                assert_eq!(records[&17].progress, 6);
+                assert_eq!(records[&17].status, "COMPLETED");
+                assert_eq!(records[&17].fields["repeat"], 3);
+                // After a lost response, an already matching snapshot needs no network call.
+                retry_edits(&mut api, &mut records, vec![edit], &mut confirm)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    confirmed,
+                    [(17, "COMPLETED".into(), 3), (17, "COMPLETED".into(), 3)]
+                );
             });
         server.join().unwrap();
     }

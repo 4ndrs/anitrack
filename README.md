@@ -75,7 +75,10 @@ studio information.
 
 After upgrading, select **Sync list** once to associate the cached library
 with your AniList account. Hover over a cover or tab to the circular controls.
-Use **−** and **+** to adjust episodes. This does not change the watch status.
+Use **−** and **+** to adjust episodes. When AniList confirms a change,
+AniTrack updates the watch status and rewatch count from the response. If
+AniList marks the series as completed after the last episode, the entry moves
+to **Completed** without a list sync.
 
 ![Episode controls and edit pencil on a completed title](docs/previews/progress.png)
 
