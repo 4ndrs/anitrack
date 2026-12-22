@@ -218,6 +218,12 @@ pub struct Edit {
     pub progress: i32,
 }
 
+#[derive(serde::Deserialize)]
+pub struct ProgressResult {
+    pub status: String,
+    pub repeat: u32,
+}
+
 impl Edit {
     pub fn values(&self) -> AppResult<serde_json::Map<String, serde_json::Value>> {
         match &self.patch {
@@ -289,28 +295,65 @@ fn queue_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
     Ok(())
 }
 
-pub fn acknowledge(edit: Edit) -> AppResult<()> {
-    acknowledge_on(&mut connection()?, edit)
+pub fn acknowledge(edit: &Edit, saved: Option<&ProgressResult>) -> AppResult<bool> {
+    acknowledge_on(&mut connection()?, edit, saved)
 }
 
-fn acknowledge_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
+fn acknowledge_on(
+    conn: &mut SqliteConnection,
+    edit: &Edit,
+    saved: Option<&ProgressResult>,
+) -> AppResult<bool> {
+    conn.transaction(|conn| {
+        if !remove_pending(conn, edit)? {
+            return Ok(false);
+        }
+        if let Some(saved) = saved {
+            let changed = diesel::sql_query(
+                "UPDATE entries SET status = ? WHERE id = ?
+                AND EXISTS (SELECT 1 FROM settings WHERE key = 'library_owner' AND value = ?)",
+            )
+            .bind::<Text, _>(&saved.status)
+            .bind::<Integer, _>(edit.id)
+            .bind::<Text, _>(edit.user_id.to_string())
+            .execute(conn)?;
+            if changed != 1 {
+                return Err("Library account or entry changed".into());
+            }
+            // Older libraries still need the lazy fetch for notes, dates and score.
+            if let Some(data) = editor_data_on(conn, edit.id)? {
+                let mut fields: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(&data)?;
+                fields.insert("repeat".into(), saved.repeat.into());
+                put_fields(conn, edit.id, &serde_json::to_string(&fields)?)?;
+            }
+        }
+        Ok(true)
+    })
+}
+
+fn remove_pending(conn: &mut SqliteConnection, edit: &Edit) -> diesel::QueryResult<bool> {
     // A newer click may have replaced this value while the request was in flight.
-    diesel::sql_query(
+    Ok(diesel::sql_query(
         "DELETE FROM pending_progress WHERE user_id = ? AND id = ? AND progress = ? AND patch IS ?",
     )
     .bind::<BigInt, _>(edit.user_id)
     .bind::<Integer, _>(edit.id)
     .bind::<Integer, _>(edit.progress)
     .bind::<Nullable<Text>, _>(edit.patch.as_deref())
-    .execute(conn)?;
-    Ok(())
+    .execute(conn)?
+        == 1)
 }
 
 pub fn editor_data(id: i32) -> AppResult<Option<String>> {
+    editor_data_on(&mut connection()?, id)
+}
+
+fn editor_data_on(conn: &mut SqliteConnection, id: i32) -> AppResult<Option<String>> {
     Ok(
         diesel::sql_query("SELECT value FROM editor_data WHERE id = ?")
             .bind::<Integer, _>(id)
-            .get_result::<Setting>(&mut connection()?)
+            .get_result::<Setting>(conn)
             .optional()?
             .map(|s| s.value),
     )
@@ -431,6 +474,55 @@ mod tests {
     }
 
     #[test]
+    fn first_watch_completion_is_atomic_with_the_pending_edit() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(
+            conn,
+            7,
+            &Changes {
+                fields: vec![(1, r#"{"notes":null,"repeat":0}"#.into())],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',11,12,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let edit = Edit {
+            user_id: 7,
+            id: 1,
+            progress: 12,
+            patch: None,
+        };
+        queue_on(conn, edit.clone()).unwrap();
+        let saved = ProgressResult {
+            status: "COMPLETED".into(),
+            repeat: 0,
+        };
+        diesel::sql_query(
+            "CREATE TRIGGER fail BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'fail'); END",
+        )
+        .execute(conn)
+        .unwrap();
+        assert!(acknowledge_on(conn, &edit, Some(&saved)).is_err());
+        diesel::sql_query("DROP TRIGGER fail")
+            .execute(conn)
+            .unwrap();
+        assert!(acknowledge_on(conn, &edit, Some(&saved)).unwrap());
+        assert!(!acknowledge_on(conn, &edit, Some(&saved)).unwrap());
+        let entry = diesel::sql_query("SELECT * FROM entries")
+            .get_result::<Entry>(conn)
+            .unwrap();
+        assert_eq!(entry.status, "COMPLETED");
+        assert_eq!(entry.progress, 12);
+        assert_eq!(
+            editor_data_on(conn, 1).unwrap().as_deref(),
+            Some(r#"{"notes":null,"repeat":0}"#)
+        );
+    }
+
+    #[test]
     fn personal_fields_and_pending_notes_survive_progress_acknowledgement() {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
@@ -449,11 +541,15 @@ mod tests {
             patch: None,
         };
         let new = Edit {
-            patch: Some(r#"{"notes":"new","progress":2}"#.into()),
+            patch: Some(r#"{"notes":"First watch","progress":2}"#.into()),
             ..old.clone()
         };
         queue_on(conn, new.clone()).unwrap();
-        acknowledge_on(conn, old).unwrap();
+        let saved = ProgressResult {
+            status: "COMPLETED".into(),
+            repeat: 3,
+        };
+        assert!(!acknowledge_on(conn, &old, Some(&saved)).unwrap());
         assert_eq!(
             diesel::sql_query("SELECT * FROM pending_progress")
                 .get_result::<Edit>(conn)
@@ -467,7 +563,18 @@ mod tests {
                 .value,
             changes.fields[0].1
         );
-        acknowledge_on(conn, new).unwrap();
+        assert!(acknowledge_on(conn, &new, Some(&saved)).unwrap());
+        let state = diesel::sql_query("SELECT id,status,progress FROM entries")
+            .get_result::<State>(conn)
+            .unwrap();
+        assert_eq!(state.status, "COMPLETED");
+        let fields = diesel::sql_query("SELECT value FROM editor_data")
+            .get_result::<Setting>(conn)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&fields.value).unwrap(),
+            serde_json::json!({"notes":"First watch","repeat":3})
+        );
         assert!(
             diesel::sql_query("SELECT * FROM pending_progress")
                 .load::<Edit>(conn)
@@ -496,7 +603,7 @@ mod tests {
         };
         queue_on(conn, first.clone()).unwrap();
         queue_on(conn, latest.clone()).unwrap();
-        acknowledge_on(conn, first.clone()).unwrap();
+        acknowledge_on(conn, &first, None).unwrap();
         assert!(
             queue_on(
                 conn,
@@ -540,7 +647,13 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(pending(conn), [latest.clone()]);
-        acknowledge_on(conn, latest.clone()).unwrap();
+        let current = ProgressResult {
+            status: "CURRENT".into(),
+            repeat: 0,
+        };
+        assert!(acknowledge_on(conn, &latest, Some(&current)).unwrap());
+        // A legacy library must still fetch its missing editor data on first open.
+        assert!(editor_data_on(conn, 1).unwrap().is_none());
         assert!(pending(conn).is_empty());
 
         queue_on(conn, latest.clone()).unwrap();
@@ -549,6 +662,7 @@ mod tests {
             ..Default::default()
         };
         apply_to(conn, 8, &cleared).unwrap();
+        assert!(acknowledge_on(conn, &latest, Some(&current)).is_err());
         assert_eq!(pending(conn), [latest.clone()]);
         apply_to(conn, 7, &cleared).unwrap();
         assert!(pending(conn).is_empty());

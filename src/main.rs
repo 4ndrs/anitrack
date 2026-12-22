@@ -40,15 +40,52 @@ struct Library {
     covers: covers::Covers,
 }
 
+impl Library {
+    fn entry_mut(&mut self, id: i32) -> Option<&mut Rc<Entry>> {
+        self.entries.iter_mut().find(|e| e.id == id)
+    }
+}
+
 fn next_episode(progress: i32, total: Option<i32>, delta: i32) -> Option<i32> {
     let value = progress.checked_add(delta)?;
     (value >= 0 && (delta < 0 || total.is_none_or(|max| value <= max))).then_some(value)
 }
 
-fn pending_edits(owner: Option<i64>) -> Vec<storage::Edit> {
+fn pending_edits(owner: Option<i64>) -> Vec<Rc<storage::Edit>> {
     owner
         .and_then(|id| storage::pending(id).ok())
         .unwrap_or_default()
+        .into_iter()
+        .map(Rc::new)
+        .collect()
+}
+
+async fn upload_pending(
+    edit: Rc<storage::Edit>,
+    next: &mut tokio::time::Instant,
+    mut pending: Signal<Vec<Rc<storage::Edit>>>,
+    mut entries: Signal<Library>,
+    mut viewing: Signal<Option<Rc<Entry>>>,
+) -> storage::AppResult<()> {
+    // A newer click may restore the same values. Only accept this exact submission.
+    let current = || pending.peek().iter().any(|p| Rc::ptr_eq(p, &edit));
+    if !current() {
+        return Ok(());
+    }
+    let saved = sync::send_edit(&edit, next).await?;
+    if !current() || !storage::acknowledge(&edit, saved.as_ref())? {
+        return Ok(());
+    }
+    pending.write().retain(|p| !Rc::ptr_eq(p, &edit));
+    if let Some(saved) = saved
+        && let Some(entry) = entries.write().entry_mut(edit.id)
+    {
+        Rc::make_mut(entry).status = saved.status;
+        if viewing.peek().as_ref().is_some_and(|e| e.id == edit.id) {
+            viewing.set(Some(entry.clone()));
+        }
+    }
+    Ok(())
 }
 
 fn card_entry(mut entry: Entry, covers: &mut covers::Covers) -> Rc<Entry> {
@@ -200,8 +237,9 @@ fn App() -> Element {
     let mut owner = use_signal(storage::library_owner);
     let mut pending = use_signal(|| pending_edits(*owner.peek()));
     let mut sending = use_signal(|| 0usize);
+    let mut viewing = use_signal(|| None::<Rc<Entry>>);
     let worker = use_coroutine(
-        move |mut jobs: UnboundedReceiver<storage::Edit>| async move {
+        move |mut jobs: UnboundedReceiver<Rc<storage::Edit>>| async move {
             let mut next = tokio::time::Instant::now();
             while let Some(edit) = jobs.next().await {
                 // Collapse rapid clicks and recheck after waiting for the rate limit.
@@ -209,21 +247,18 @@ fn App() -> Element {
                 if next <= now + std::time::Duration::from_secs(3) {
                     tokio::time::sleep_until(next.max(now + std::time::Duration::from_millis(150)))
                         .await;
-                    let current = pending.peek().contains(&edit);
-                    if current {
-                        match sync::send_edit(edit.clone(), &mut next).await {
-                            Ok(()) => pending.write().retain(|p| *p != edit),
-                            Err(e) => eprintln!("[sync] List update pending: {e}"),
-                        }
+                    if let Err(e) = upload_pending(edit, &mut next, pending, entries, viewing).await
+                    {
+                        eprintln!("[sync] List update pending: {e}");
                     }
                 }
                 sending -= 1;
             }
         },
     );
-    let mut viewing = use_signal(|| None::<Rc<Entry>>);
     let show_details = use_callback(move |entry| viewing.set(Some(entry)));
     let submit = use_callback(move |edit: storage::Edit| {
+        let edit = Rc::new(edit);
         pending.with_mut(|edits| {
             edits.retain(|p| p.id != edit.id);
             edits.push(edit.clone());
@@ -279,9 +314,7 @@ fn App() -> Element {
                 editing.set(false);
                 match outcome {
                     editor::Outcome::Saved(edit, status) => {
-                        if let Some(entry) =
-                            entries.write().entries.iter_mut().find(|e| e.id == edit.id)
-                        {
+                        if let Some(entry) = entries.write().entry_mut(edit.id) {
                             let item = Rc::make_mut(entry);
                             item.status = status;
                             item.progress = edit.progress;
@@ -310,7 +343,11 @@ fn App() -> Element {
         }
         editing.set(true);
         let session = editor::Session {
-            previous: pending.peek().iter().find(|e| e.id == entry.id).cloned(),
+            previous: pending
+                .peek()
+                .iter()
+                .find(|e| e.id == entry.id)
+                .map(|e| (**e).clone()),
             cover: entry
                 .cover_url
                 .as_deref()
@@ -348,7 +385,7 @@ fn App() -> Element {
             return;
         }
         let mut library = entries.write();
-        let Some(entry) = library.entries.iter_mut().find(|e| e.id == id) else {
+        let Some(entry) = library.entry_mut(id) else {
             return;
         };
         let Some(progress) = next_episode(entry.progress, entry.episodes, delta) else {
@@ -494,9 +531,21 @@ fn App() -> Element {
                     disabled: blocked || busy() || connecting() || sending()>0 || profile.read().is_none(),
                     onclick: move |_| async move {
                         busy.set(true); message.set("Syncing your list…".into());
-                        match sync::refresh(full(), |status| message.set(status)).await { Ok(changed) => { profile.set(sync::saved_profile()); full.set(false); if changed {entries.set(load_library());} message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into())); }, Err(e) => message.set(format!("Sync failed: {e}")) }
+                        let result = sync::refresh(full(), |status| message.set(status)).await;
                         owner.set(storage::library_owner());
                         pending.set(pending_edits(owner()));
+                        // Individual retries can succeed even when a later request fails.
+                        if matches!(result, Ok(true)) || pending.peek().len() < pending_count {
+                            entries.set(load_library());
+                        }
+                        match result {
+                            Ok(_) => {
+                                profile.set(sync::saved_profile());
+                                full.set(false);
+                                message.set(storage::last_sync().unwrap_or_else(|| "Sync complete".into()));
+                            }
+                            Err(e) => message.set(format!("Sync failed: {e}")),
+                        }
                         busy.set(false);
                     },
                     if busy() { "Syncing…" } else { "Sync list" }
