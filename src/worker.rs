@@ -1,0 +1,163 @@
+//! All credential access, AniList requests and library reloads run off Slint's
+//! event thread. One queue serializes account changes, mutations and refreshes.
+use crate::{
+    storage::{self, AppResult, Edit, Entry, ProgressResult},
+    sync::{self, Profile},
+};
+use serde_json::Value;
+use std::{sync::Weak, time::Duration};
+use tokio::{
+    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    time::Instant,
+};
+
+pub struct Snapshot {
+    pub entries: Vec<Entry>,
+    pub owner: Option<i64>,
+    pub pending: Vec<Edit>,
+    pub last_sync: Option<String>,
+}
+
+impl Snapshot {
+    fn load() -> AppResult<Self> {
+        let entries = storage::load()?;
+        let owner = storage::library_owner();
+        let pending = owner.map(storage::pending).transpose()?.unwrap_or_default();
+        Ok(Self {
+            entries,
+            owner,
+            pending,
+            last_sync: storage::last_sync(),
+        })
+    }
+}
+
+pub enum Job {
+    Connect(String),
+    Sync(bool),
+    Upload(Weak<Edit>),
+    Fields(u64, i64, i32),
+    Search(u64, Option<i64>, String, u32),
+    Add(i64, Value, &'static str),
+    Delete(i64, i32),
+    Avatar(String),
+    Browser(String),
+}
+
+pub enum Event {
+    Loaded(AppResult<Snapshot>, Option<Profile>),
+    Status(String),
+    Connected(AppResult<Profile>),
+    Synced(AppResult<bool>, AppResult<Snapshot>, Option<Profile>),
+    Uploaded(Weak<Edit>, AppResult<Option<ProgressResult>>),
+    Fields(u64, i32, AppResult<Value>),
+    Results(u64, AppResult<(Vec<Value>, bool)>),
+    Cover(u64, i32, String),
+    Added(AppResult<Entry>),
+    Deleted(i32, AppResult<()>),
+    Avatar(String, String),
+    BrowserFailed,
+}
+
+pub fn start() -> AppResult<(UnboundedSender<Job>, UnboundedReceiver<Event>)> {
+    let (send, jobs) = mpsc::unbounded_channel();
+    let (events, receive) = mpsc::unbounded_channel();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new()
+        .name("anitrack-sync".into())
+        .spawn(move || {
+            runtime.block_on(run(jobs, events));
+        })?;
+    Ok((send, receive))
+}
+
+async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
+    let _ = events.send(Event::Loaded(Snapshot::load(), sync::saved_profile()));
+    let mut next = Instant::now();
+    let report = |s| {
+        let _ = events.send(Event::Status(s));
+    };
+    let client = reqwest::Client::new();
+    let mut covers: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    while let Some(job) = jobs.recv().await {
+        if events.is_closed() {
+            break;
+        }
+        let event = match job {
+            Job::Connect(token) => Event::Connected(sync::connect(&token, report).await),
+            Job::Sync(full) => {
+                let result = sync::refresh(full, report).await;
+                // A failed refresh may still acknowledge individual pending edits.
+                Event::Synced(result, Snapshot::load(), sync::saved_profile())
+            }
+            Job::Upload(edit) => {
+                let result = upload(&edit, &mut next).await;
+                Event::Uploaded(edit, result)
+            }
+            Job::Fields(ticket, user, id) => {
+                Event::Fields(ticket, id, sync::editor_data(user, id).await)
+            }
+            Job::Search(ticket, user, term, page) => {
+                for task in covers.drain(..) {
+                    task.abort();
+                }
+                let result = sync::search_anime(user, &term, page).await;
+                if let Ok((items, _)) = &result {
+                    // Show search results immediately. Missing artwork never blocks adding.
+                    for media in items {
+                        if let (Some(id), Some(url)) =
+                            (media["id"].as_i64(), media["coverImage"]["large"].as_str())
+                        {
+                            let (url, events, client) =
+                                (url.to_owned(), events.clone(), client.clone());
+                            covers.push(tokio::spawn(async move {
+                                if let Some(data) = sync::download_cover(&client, &url).await {
+                                    let _ = events.send(Event::Cover(ticket, id as i32, data));
+                                }
+                            }));
+                        }
+                    }
+                }
+                Event::Results(ticket, result)
+            }
+            Job::Add(user, media, status) => {
+                Event::Added(sync::add_anime(user, media, status).await)
+            }
+            Job::Delete(user, id) => Event::Deleted(id, sync::delete_entry(user, id).await),
+            Job::Avatar(url) => {
+                let (events, client) = (events.clone(), client.clone());
+                tokio::spawn(async move {
+                    if let Some(data) = sync::download_cover(&client, &url).await {
+                        let _ = events.send(Event::Avatar(url, data));
+                    }
+                });
+                continue;
+            }
+            Job::Browser(url) => {
+                if webbrowser::open(&url).is_ok() {
+                    continue;
+                }
+                Event::BrowserFailed
+            }
+        };
+        if events.send(event).is_err() {
+            break;
+        }
+    }
+}
+
+async fn upload(edit: &Weak<Edit>, next: &mut Instant) -> AppResult<Option<ProgressResult>> {
+    if edit.strong_count() == 0 {
+        return Err("Superseded edit".into());
+    }
+    let now = Instant::now();
+    if *next > now + Duration::from_secs(3) {
+        return Err("Retry on manual sync".into());
+    }
+    tokio::time::sleep_until((*next).max(now + Duration::from_millis(150))).await;
+    // The UI replaces this Arc on each new local save, even for equal values.
+    let latest = edit.upgrade().ok_or("Superseded edit")?;
+    sync::send_edit(&latest, next).await
+}

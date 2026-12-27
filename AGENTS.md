@@ -5,14 +5,13 @@ AniList library and keeps the last synced list and covers available offline.
 
 ## Where to work
 
-- `src/main.rs` contains the Dioxus UI, search, and status tabs.
-- `src/catalog.rs` contains global search, previews and the add-to-list dialog.
-- `src/editor.rs` contains the list entry dialog and field validation.
+- `ui/` contains the Slint window, library and panels.
+- `src/main.rs` starts the app. `src/library.rs` handles library filtering, and
+  `src/catalog.rs` handles catalog search and add-to-list state.
+- `src/editor.rs` handles list entry drafts and field validation.
 - `src/sync.rs` handles credentials, AniList GraphQL requests, and cover downloads.
 - `src/storage.rs` handles SQLite through Diesel. Add schema changes as new
   migrations under `migrations/` so existing installations can upgrade.
-- Edit `styles.css` and Tailwind classes in Rust. Regenerate `assets/main.css`
-  with `npm run css` and include the generated changes in the same patch.
 
 ## Keep these behaviors intact
 
@@ -56,9 +55,9 @@ AniList library and keeps the last synced list and covers available offline.
 
 - For Rust changes, run `cargo check` and `cargo test`. Use `cargo fmt --check`
   to spot formatting issues and distinguish existing differences from new ones.
-- For UI changes, run `npm ci` if dependencies are missing, then `npm run css`
-  and `dx serve --desktop`. Check the affected interaction when a desktop
-  session is available. See `README.md` for platform setup.
+- For UI changes, run `cargo run --locked --features demo` in an
+  isolated desktop session and check the affected interaction. See
+  `README.md` for platform setup.
 
 ## Licensing
 

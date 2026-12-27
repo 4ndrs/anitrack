@@ -505,7 +505,16 @@ fn save_changes_on(
 }
 
 pub fn forget(user: i64, id: i32) -> AppResult<()> {
-    connection()?.transaction::<_, diesel::result::Error, _>(|conn| {
+    forget_on(&mut connection()?, user, id)
+}
+
+fn forget_on(conn: &mut SqliteConnection, user: i64, id: i32) -> AppResult<()> {
+    conn.transaction::<_, diesel::result::Error, _>(|conn| {
+        let owner = diesel::sql_query("SELECT value FROM settings WHERE key='library_owner'")
+            .get_result::<Setting>(conn)?;
+        if owner.value != user.to_string() {
+            return Err(diesel::result::Error::NotFound);
+        }
         diesel::sql_query("DELETE FROM pending_progress WHERE user_id = ? AND id = ?")
             .bind::<BigInt, _>(user)
             .bind::<Integer, _>(id)
@@ -519,6 +528,47 @@ pub fn forget(user: i64, id: i32) -> AppResult<()> {
         Ok(())
     })?;
     Ok(())
+}
+
+// The demo exercises the real migrations, validation, and local edit transactions.
+// It has no application data path and never creates a credential or sync worker.
+#[cfg(any(test, feature = "demo"))]
+pub struct Scratch(SqliteConnection);
+
+#[cfg(any(test, feature = "demo"))]
+impl Scratch {
+    pub const USER: i64 = 1;
+    pub fn new() -> AppResult<Self> {
+        let mut conn = SqliteConnection::establish(":memory:")?;
+        conn.run_pending_migrations(MIGRATIONS)?;
+        apply_to(&mut conn, Self::USER, &Changes::default())?;
+        Ok(Self(conn))
+    }
+
+    pub fn insert(&mut self, entry: &Entry, fields: &Value) -> AppResult<()> {
+        insert_on(&mut self.0, Self::USER, entry, &fields.to_string())
+    }
+
+    pub fn fields(&mut self, id: i32) -> AppResult<Value> {
+        let data = editor_data_on(&mut self.0, id)?.ok_or("Missing demo fields")?;
+        Ok(serde_json::from_str(&data)?)
+    }
+
+    pub fn save(
+        &mut self,
+        entry: &Entry,
+        changes: Map<String, Value>,
+    ) -> AppResult<(Edit, String)> {
+        let date = chrono::Local::now().date_naive().to_string();
+        let today = crate::progress::date_input(&date)?;
+        let result = save_changes_on(&mut self.0, Self::USER, entry, changes, &today)?;
+        acknowledge_on(&mut self.0, &result.0, None)?;
+        Ok(result)
+    }
+
+    pub fn remove(&mut self, id: i32) -> AppResult<()> {
+        forget_on(&mut self.0, Self::USER, id)
+    }
 }
 
 #[cfg(test)]

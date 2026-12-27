@@ -1,0 +1,99 @@
+export struct Anime {
+    id: int,
+    cover: image,
+    accent: color,
+    title: string,
+    synopsis: string,
+    native-title: string,
+    alternate: string,
+    season: string,
+    meta: string,
+    local: bool,
+    pending: bool,
+    release-status: string,
+    studio: string,
+    genres: string,
+    average: int,
+    status: string,
+    progress: int,
+    total: int,
+    listed: bool,
+    notes: string,
+    score: string,
+    repeat: int,
+    start: string,
+    finish: string,
+}
+
+export global App {
+    in-out property <bool> demo;
+    in-out property <bool> busy;
+    in-out property <bool> sending;
+    in-out property <bool> fields-unavailable;
+    in-out property <bool> partial-start;
+    in-out property <bool> partial-finish;
+    in-out property <image> avatar;
+    in-out property <bool> can-edit;
+    in-out property <bool> can-add;
+    in-out property <bool> connected;
+    in-out property <bool> searching;
+    in-out property <bool> loading-fields;
+    in-out property <bool> has-more;
+    in-out property <bool> full;
+    in-out property <bool> switching;
+    in-out property <string> account-name;
+    in-out property <string> message;
+    in-out property <string> token;
+    in-out property <string> client-id;
+    in-out property <string> confirm-title;
+    in-out property <string> confirm-message;
+    in-out property <string> confirm-accept;
+    in-out property <string> confirm-cancel;
+    in-out property <string> catalog-feedback;
+    in-out property <int> pending;
+    in-out property <int> page;
+    callback zoom-window();
+    in-out property <string> version;
+    in-out property <[Anime]> rows;
+    in-out property <[Anime]> catalog;
+    in-out property <Anime> selected;
+    in-out property <int> tab;
+    in-out property <[string]> tabs;
+    in-out property <[int]> counts;
+    in-out property <string> query;
+    in-out property <string> catalog-query;
+    in-out property <string> panel;
+    in-out property <bool> previewing;
+    in-out property <string> confirm;
+    in-out property <string> error;
+    in-out property <int> draft-status;
+    in-out property <string> draft-progress;
+    in-out property <string> draft-repeat;
+    in-out property <string> draft-score;
+    in-out property <string> draft-notes;
+    in-out property <string> draft-start;
+    in-out property <string> draft-finish;
+
+    callback select-tab(int);
+    callback step(int, int);
+    callback open(string, int);
+    callback close();
+    callback retry-fields();
+    callback save();
+    callback preview(int);
+    callback add(int);
+    callback remove();
+    callback answer(bool);
+    callback sync-list();
+    callback connect-account();
+    callback authorize();
+    callback developer-settings();
+    callback previous();
+    callback more();
+    callback view(int);
+    callback visit(int);
+    callback touch(string);
+    callback filter();
+    callback search-catalog();
+    changed query => { self.filter(); }
+}

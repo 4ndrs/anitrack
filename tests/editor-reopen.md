@@ -1,9 +1,18 @@
-# Reopen the native editor after Cancel
+# Reopen the entry editor after Cancel
 
-Run `dx serve --desktop` with two cached entries. This check needs a desktop session because a hidden webview can stop processing updates.
+In an isolated desktop session, run `cargo run --locked --features demo`.
+Open the **Completed** tab and choose two different fictional list entries.
 
-1. Open the first entry with its pencil button. Move the editor and click Cancel without changing a field.
-2. As soon as the library unlocks, open the second entry. Verify the editor is visible above the library, retains its position where supported, and shows the second title and fields.
-3. Alternate between the entries at least ten times, using Cancel each time. Also try leaving the window hidden for several seconds. Every Cancel should unlock the library.
-4. Open an entry, type a note and click Cancel. Choose Keep editing and verify the note remains. Cancel again and discard the draft.
-5. Close the main window with the editor hidden. Verify the application exits.
+1. Open the first entry with its pencil button. Select **Cancel** without
+   changing a field. Verify the library accepts input again.
+2. Open the second entry immediately. Verify that the editor is visible,
+   shows the second title and fields, and blocks interaction with the library.
+3. Alternate between the entries at least ten times, selecting **Cancel**
+   each time. Pause for several seconds before one reopening.
+4. Open an entry, type a note and select **Cancel**. Choose **Keep editing**
+   and verify the note remains in the same draft. Cancel again and confirm
+   discarding the draft. Reopen the entry and check that its saved note
+   is restored.
+5. With a changed draft, try quitting from the desktop or with the app's quit
+   shortcut. Choose **Keep editing** and verify the draft is still open.
+   Quit again and confirm discarding the draft. Verify that AniTrack exits.

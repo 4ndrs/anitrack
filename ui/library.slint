@@ -1,0 +1,415 @@
+import { App, Anime } from "types.slint";
+import { Action, Eyebrow, Press, Field, Page } from "controls.slint";
+
+component Header inherits Rectangle {
+    background: #151f2e;
+    height: 72px;
+    private property <length> gap: self.width <= 600px ? 8px : 16px;
+    private property <length> inset: self.width <= 600px ? 8px : self.width <= 700px ? 20px : 16px;
+    WindowMoveArea {
+        x: 0px;
+        width: account.x - root.gap;
+        TouchArea { double-clicked => { App.zoom-window(); } }
+    }
+    logo := Image {
+        x: parent.width > 700px ? parent.width * 0.06 : root.inset;
+        width: 34px;
+        height: 34px;
+        source: @image-url("../packaging/icons/anitrack.svg");
+    }
+    if self.width > 600px: Text {
+        x: logo.x + 44px;
+        color: #e2ebf5;
+        text: "AniTrack";
+        font-weight: 800;
+        font-size: 23px;
+        letter-spacing: -0.7px;
+    }
+    Text {
+        x: root.width > 600px ? logo.x + 168px : logo.x + 44px;
+        width: max(0px, account.x - root.gap - self.x);
+        height: 54px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+        overflow: elide;
+        wrap: word-wrap;
+        font-size: 12px;
+        color: App.panel == "" && App.error != "" ? #ff879b : #a3b6c9;
+        text: App.panel == "" && App.error != "" ? App.error : App.message;
+    }
+    account := Action {
+        x: sync.x - root.gap - self.width;
+        label: "Account";
+        enabled: App.panel == "" && !App.busy;
+        clicked => { App.open("account", 0); }
+    }
+    sync := Action {
+        // Leave room for the window's close button.
+        x: parent.width - root.inset - 32px - root.gap - self.width;
+        label: "Sync list";
+        primary: true;
+        enabled: !App.demo && App.connected && !App.busy && !App.sending && App.panel == "";
+        clicked => { App.sync-list(); }
+    }
+}
+
+component FindButton inherits Press {
+    in property <bool> compact;
+    label: "Find anime";
+    width: compact ? 42px : caption.preferred-width + 63px;
+    height: compact ? 42px : 46.5px;
+    border-radius: compact ? 21px : 5px;
+    background: self.hovered ? #80d2ff : #3db4f2;
+    enabled: App.panel == "" && !App.busy && !App.sending;
+    opacity: self.enabled ? 1 : 0.55;
+    clicked => { App.open("catalog", 0); }
+    animate width, height, border-radius { duration: 220ms; easing: ease; }
+    icon := Path {
+        x: root.compact ? 12px : 18px;
+        width: 18px;
+        height: 18px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: #0b1622;
+        stroke-width: 2.3px;
+        stroke-line-cap: round;
+        commands: "M17 10 A7 7 0 1 1 3 10 A7 7 0 1 1 17 10 M15 15 L21 21";
+        animate x { duration: 220ms; easing: ease; }
+    }
+    Rectangle {
+        x: icon.x + 27px;
+        width: max(0px, parent.width - self.x - icon.x);
+        clip: true;
+        caption := Text {
+            x: 0px;
+            text: root.label;
+            color: #0b1622;
+            font-size: 15px;
+            font-weight: 700;
+            opacity: root.compact ? 0 : 1;
+            animate opacity { duration: 140ms; easing: ease; }
+        }
+    }
+}
+
+component StatusTab inherits Press {
+    in property <int> index;
+    label: App.tabs[index];
+    width: counter.x + counter.preferred-width;
+    height: 59px;
+    enabled: App.panel == "";
+    clicked => { App.select-tab(root.index); }
+    title := Text {
+        x: 0px;
+        height: 57px;
+        y: 0px;
+        vertical-alignment: center;
+        font-size: 15px;
+        font-weight: 700;
+        text: root.label;
+        color: App.tab == root.index ? #3db4f2 : root.hovered ? #b5c5d5 : #71869b;
+    }
+    counter := Text {
+        x: title.preferred-width + 7px;
+        font-size: 11px;
+        font-weight: 700;
+        color: #71869b;
+        text: App.counts[root.index];
+    }
+}
+
+component Tabs inherits Rectangle {
+    in property <length> gap;
+    in property <bool> compact;
+    private property <length> left: App.tab == 0 ? watching.x : App.tab == 1 ? completed.x
+        : App.tab == 2 ? hold.x : App.tab == 3 ? dropped.x : App.tab == 4 ? planning.x : rewatch.x;
+    private property <length> span: App.tab == 0 ? watching.width : App.tab == 1 ? completed.width
+        : App.tab == 2 ? hold.width : App.tab == 3 ? dropped.width : App.tab == 4 ? planning.width : rewatch.width;
+
+    function reveal() {
+        strip.content-x = clamp(strip.content-x,
+            max(-root.left, strip.width - strip.content-width),
+            min(0px, strip.width - root.left - root.span));
+    }
+    changed left => { self.reveal(); }
+    changed span => { self.reveal(); }
+    changed width => { self.reveal(); }
+    changed compact => { self.reveal(); }
+    height: 60px;
+    background: #0b1622;
+    TouchArea {}
+    strip := Flickable {
+        x: 0px;
+        y: 0px;
+        width: root.width - (root.compact ? 54px : 0px);
+        height: 59px;
+        content-height: self.height;
+        content-width: max(self.width, rewatch.x + rewatch.width);
+        watching := StatusTab { index: 0; x: 0px; }
+        completed := StatusTab { index: 1; x: watching.width + root.gap; }
+        hold := StatusTab { index: 2; x: completed.x + completed.width + root.gap; }
+        dropped := StatusTab { index: 3; x: hold.x + hold.width + root.gap; }
+        planning := StatusTab { index: 4; x: dropped.x + dropped.width + root.gap; }
+        rewatch := StatusTab { index: 5; x: planning.x + planning.width + root.gap; }
+        Rectangle {
+            x: root.left;
+            y: 56px;
+            width: root.span;
+            height: 3px;
+            background: #3db4f2;
+            animate x, width { duration: 200ms; easing: ease-out; }
+        }
+    }
+    Rectangle { y: 59px; height: 1px; background: #253344; }
+}
+
+component RoundButton inherits Press {
+    in property <color> tint;
+    height: self.width;
+    width: 36px;
+    border-radius: self.width / 2;
+    background: self.hovered && self.enabled ? tint.brighter(0.16) : tint;
+    opacity: self.enabled ? 1 : 0.55;
+    drop-shadow-color: #060d2270;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 8px;
+}
+
+component Card inherits Rectangle {
+    in property <Anime> entry;
+    in property <length> poster-height;
+    private property <bool> active: App.panel == "";
+    private property <bool> editable: active && App.can-edit && !App.busy;
+    private property <bool> hot: active && (details.hovered || pencil.hovered || minus.hovered
+        || plus.hovered || details.focused || pencil.focused || minus.focused || plus.focused);
+    height: poster-height + 10px + title.height;
+    Rectangle {
+        y: 0px;
+        height: root.poster-height;
+        clip: true;
+        border-radius: 4px;
+        background: #151f2e;
+        if root.entry.cover.width == 0: Text {
+            text: "No cover";
+            font-size: 13px;
+            color: #829bb2;
+        }
+        if root.entry.cover.width > 0: Image {
+            width: 100%;
+            height: 100%;
+            source: root.entry.cover;
+            image-fit: cover;
+        }
+        Rectangle {
+            y: parent.height - 96px;
+            height: 98px;
+            opacity: root.hot ? 1 : 0;
+            animate opacity { duration: 120ms; easing: ease; }
+            background: @linear-gradient(0deg, #000e, #000b 50%, #0000);
+        }
+        Rectangle {
+            x: parent.width - self.width - 8px;
+            y: parent.height - self.height - 8px;
+            width: badge.preferred-width + 16px;
+            height: 27px;
+            border-radius: 4px;
+            background: #0b1622de;
+            badge := Text {
+                font-size: 11px;
+                font-weight: 700;
+                color: root.entry.pending ? #ffbf65 : #e3edf6;
+                text: "\{root.entry.progress} / " + (root.entry.total > 0 ? "\{root.entry.total}" : "?");
+            }
+        }
+    }
+    title := Text {
+        y: root.poster-height + 10px;
+        width: parent.width;
+        height: min(40px, self.preferred-height);
+        overflow: elide;
+        wrap: word-wrap;
+        font-weight: 700;
+        font-size: 14px;
+        line-height-factor: 1.17;
+        color: root.hot ? root.entry.accent : #9fadbd;
+        text: root.entry.title;
+    }
+    details := Press {
+        label: "View details for " + root.entry.title;
+        enabled: root.active && !App.busy;
+        clicked => { App.open("details", root.entry.id); }
+    }
+    Rectangle {
+        opacity: root.hot ? 1 : 0;
+        animate opacity { duration: 120ms; easing: ease; }
+        pencil := RoundButton {
+            x: 10px;
+            y: 10px;
+            width: 34px;
+            label: "Edit " + root.entry.title;
+            tint: root.entry.accent;
+            enabled: root.editable && !App.sending;
+            clicked => { App.open("editor", root.entry.id); }
+            Path {
+                width: 18px;
+                height: 18px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: #0b1622;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                commands: "M15 5l4 4M4 20l5-1L21 7a2.8 2.8 0 0 0-4-4L5 15z";
+            }
+        }
+        minus := RoundButton {
+            x: parent.width / 2 - 42px;
+            y: root.poster-height - 70px;
+            label: "Decrease episode progress for " + root.entry.title;
+            tint: root.entry.accent;
+            enabled: root.editable && root.entry.progress > 0;
+            clicked => { App.step(root.entry.id, -1); }
+            Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "−"; }
+        }
+        plus := RoundButton {
+            x: parent.width / 2 + 6px;
+            y: root.poster-height - 70px;
+            label: "Increase episode progress for " + root.entry.title;
+            tint: root.entry.accent;
+            enabled: root.editable && (root.entry.total <= 0 || root.entry.progress < root.entry.total);
+            clicked => { App.step(root.entry.id, 1); }
+            Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "+"; }
+        }
+    }
+}
+
+export component Library inherits Rectangle {
+    private property <bool> narrow: self.width <= 700px;
+    private property <length> inset: narrow ? 20px : max(48px, (self.width - 1450px) / 2 + 48px);
+    private property <length> content: self.width - 2 * inset;
+    private property <length> gap: narrow ? 16px : 28px;
+    private property <length> top: narrow ? 35px : 60px;
+    private property <int> columns: max(1, floor((content + gap) / (gap + (narrow ? 130px : 160px))));
+    private property <length> cell: (content + gap) / columns - gap;
+    private property <length> poster: cell * 265 / 185;
+    // Reserve two lines for long titles. The drawer shows the full title.
+    private property <length> stride: poster + 50px + (narrow ? 25px : 38px);
+    private property <length> grid-top: top + 362px;
+    // Keep one spare row on either side while scrolling. Indexing the model
+    // here also bounds cover decoding to the cards near the viewport.
+    private property <length> scrolled: -list.offset - grid-top;
+    private property <int> first-row: max(0, floor(scrolled / stride) - 1);
+    private property <int> end-row: max(0, ceil((scrolled + list.height) / stride) + 1);
+    private property <int> first: first-row * columns;
+    private property <int> card-count: max(0, min(App.rows.length, end-row * columns) - first);
+    private property <bool> compact: list.offset + top + 56.5px <= 28px;
+    private property <int> tab: App.tab;
+    private property <string> query: App.query;
+    changed tab => { list.offset = 0px; }
+    changed query => { list.offset = 0px; }
+
+    public function turn-page(delta: int) { list.turn-page(delta); }
+
+    public function focus-search() {
+        list.offset = 0px;
+        search.focus();
+    }
+
+    Header { y: 0px; }
+    list := Page {
+        y: 72px;
+        height: parent.height - self.y;
+        active: App.panel == "";
+        extent: root.grid-top + (App.rows.length == 0 ? 160px :
+            ceil(App.rows.length / root.columns) * root.stride - (root.narrow ? 25px : 38px)) + root.top;
+
+        Eyebrow { x: root.inset; y: root.top; height: 16px; vertical-alignment: center; text: "YOUR ANIME"; }
+        Text {
+            x: root.inset;
+            y: root.top + 26px;
+            height: 54px;
+            vertical-alignment: center;
+            text: "My list";
+            font-size: 36px;
+            color: #c9d7e3;
+        }
+        Text {
+            x: root.inset;
+            y: root.top + 90px;
+            height: 23px;
+            vertical-alignment: center;
+            width: root.content;
+            overflow: elide;
+            text: App.sending ? "Saving changes…"
+                : App.pending > 0 ? "Saved locally · \{App.pending} pending. Select Sync list to retry."
+                : !App.connected ? "Open Account to connect to AniList."
+                : !App.can-edit && !App.busy ? "Sync list to enable editing for this account."
+                : "Your anime, all in one place.";
+            font-size: 15px;
+            color: App.pending > 0 ? #ffbf65 : #71869b;
+        }
+        Text {
+            x: root.inset;
+            y: root.top + 239px;
+            height: 22px;
+            vertical-alignment: center;
+            text: "Search";
+            font-size: 15px;
+            font-weight: 700;
+            color: #b5c5d5;
+        }
+        search := Field {
+            x: root.inset;
+            y: root.top + 271px;
+            width: min(300px, root.content - 100px);
+            height: 49px;
+            background: #151f2e;
+            ink: #c9d7e3;
+            size: 15px;
+            clearable: true;
+            enabled: App.panel == "";
+            label: "Search";
+            placeholder: "Search your list…";
+            value <=> App.query;
+        }
+        Text {
+            x: root.inset + root.content - self.width;
+            y: root.top + 302px;
+            height: 18px;
+            vertical-alignment: center;
+            font-size: 12px;
+            color: #71869b;
+            text: App.rows.length == 1 ? "1 title" : "\{App.rows.length} titles";
+        }
+        if App.rows.length == 0: Rectangle {
+            x: root.inset;
+            y: root.grid-top;
+            width: root.content;
+            height: 160px;
+            border-radius: 6px;
+            background: #151f2e;
+            Text { y: 60px; font-size: 16px; color: #c9d7e3; text: "Nothing here yet"; }
+            Text { y: 84px; font-size: 15px; color: #9fadbd; text: !App.connected ? "Connect your AniList account and sync your list." : "Try a different search or status."; }
+        }
+        for i in root.card-count: Card {
+            x: root.inset + mod(i, root.columns) * (root.cell + root.gap);
+            y: root.grid-top + (root.first-row + floor(i / root.columns)) * root.stride;
+            width: root.cell;
+            poster-height: root.poster;
+            entry: App.rows[root.first + i];
+        }
+        // Keep the tabs in the same scroll surface so wheel and swipe still
+        // move the list when the pointer is over the pinned row.
+        Tabs {
+            x: root.inset;
+            y: max(root.top + 144px, -list.offset);
+            width: root.content;
+            compact: root.compact;
+            gap: root.narrow ? 20px : 30px;
+        }
+        FindButton {
+            x: root.inset + root.content - self.width;
+            y: max(root.top + 56.5px, -list.offset + 28px) - self.height / 2;
+            compact: root.compact;
+        }
+    }
+}

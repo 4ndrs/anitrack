@@ -1,52 +1,75 @@
+//! Only decode requested rows. Keep compressed images in the library and at
+//! most one screenful of decoded covers across tab and search changes.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use dioxus::desktop::wry::http::Response;
-use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
+use image::{ImageFormat, ImageReader, Limits};
+use slint::{Image, SharedPixelBuffer};
+use std::{cell::RefCell, collections::VecDeque, io::Cursor};
 
-#[derive(Default)]
-pub struct Covers(HashMap<String, Arc<String>>);
-
-impl Covers {
-    pub fn insert(&mut self, id: i32, data: String) -> String {
-        // A changed image must get a new URL even when the list entry ID stays the same.
-        let mut hash = DefaultHasher::new();
-        data.hash(&mut hash);
-        let path = format!("/covers/{id}/{:016x}", hash.finish());
-        self.0.insert(path.clone(), Arc::new(data));
-        path
-    }
-
-    pub fn get(&self, path: &str) -> Option<Arc<String>> {
-        self.0.get(path).cloned()
+fn raster_bytes(data: &str) -> Option<Vec<u8>> {
+    let (mime, encoded) = data.strip_prefix("data:")?.split_once(";base64,")?;
+    match mime.split(';').next()?.trim() {
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+            if encoded.len() <= 8 * 1024 * 1024 =>
+        {
+            STANDARD.decode(encoded).ok()
+        }
+        _ => None,
     }
 }
 
-fn decode(data: &str) -> Option<(&str, Vec<u8>)> {
-    let (mime, encoded) = data.strip_prefix("data:")?.split_once(";base64,")?;
-    let mime = mime.split(';').next()?.trim();
-    // Only serve raster images from the app's origin.
-    match mime {
-        "image/jpeg" | "image/png" | "image/webp" | "image/avif" | "image/gif" => {}
+fn decode(bytes: &[u8]) -> Option<Image> {
+    let format = image::guess_format(bytes).ok()?;
+    match format {
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP | ImageFormat::Gif => {}
         _ => return None,
     }
-    let bytes = STANDARD.decode(encoded).ok()?;
-    (!bytes.is_empty()).then_some((mime, bytes))
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limits);
+    let mut image = reader.decode().ok()?;
+    if image.width() > 420 || image.height() > 600 {
+        image = image.thumbnail(420, 600);
+    }
+    let pixels = image.into_rgba8();
+    Some(Image::from_rgba8(SharedPixelBuffer::clone_from_slice(
+        pixels.as_raw(),
+        pixels.width(),
+        pixels.height(),
+    )))
 }
 
-pub fn response(data: Option<&String>) -> Response<Vec<u8>> {
-    let builder = Response::builder().header("X-Content-Type-Options", "nosniff");
-    match data.and_then(|s| decode(s)) {
-        Some((mime, bytes)) => builder
-            .header("Content-Type", mime)
-            .header("Cache-Control", "private, max-age=31536000, immutable")
-            .body(bytes)
-            .unwrap(),
-        None => builder
-            .status(404)
-            .header("Cache-Control", "no-store")
-            .body(Vec::new())
-            .unwrap(),
+const CACHE_SIZE: usize = 48;
+
+pub fn image(data: &str) -> Option<Image> {
+    decode(&raster_bytes(data)?)
+}
+
+#[derive(Default)]
+pub struct Covers(RefCell<VecDeque<(i32, Image)>>);
+
+impl Covers {
+    pub fn get(&self, id: i32, data: Option<&str>) -> Image {
+        let Some(data) = data else {
+            return Image::default();
+        };
+        let mut cache = self.0.borrow_mut();
+        let cover = cache
+            .iter()
+            .position(|(key, _)| *key == id)
+            .and_then(|i| cache.remove(i))
+            .map(|(_, image)| image)
+            .or_else(|| image(data))
+            .unwrap_or_default();
+        cache.push_front((id, cover.clone()));
+        cache.truncate(CACHE_SIZE);
+        cover
+    }
+
+    pub fn remove(&self, id: i32) {
+        self.0.borrow_mut().retain(|(key, _)| *key != id);
     }
 }
 
@@ -54,32 +77,43 @@ pub fn response(data: Option<&String>) -> Response<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn png(width: u32) -> String {
+        let mut bytes = Cursor::new(Vec::new());
+        image::RgbaImage::new(width, 2)
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(bytes.into_inner())
+        )
+    }
+
     #[test]
-    fn short_urls_serve_binary_and_change_with_content() {
-        let mut covers = Covers::default();
-        let data = format!("data:image/png;base64,{}", STANDARD.encode([42; 65536]));
-        let path = covers.insert(17, data.clone());
-        assert!(path.starts_with("/covers/17/") && path.len() < 48);
-        assert_eq!(path, covers.insert(17, data));
-        let res = response(covers.get(&path).as_deref());
-        assert_eq!(res.status(), 200);
-        assert_eq!(res.headers()["Content-Type"], "image/png");
-        assert_eq!(res.body(), &[42; 65536]);
-        assert_ne!(path, covers.insert(17, "data:image/png;base64,YQ==".into()));
+    fn decoded_covers_are_bounded_and_can_be_invalidated() {
+        let covers = Covers::default();
+        let data = png(1);
+        assert!(covers.0.borrow().is_empty());
+        for id in 0..=CACHE_SIZE {
+            assert_eq!(covers.get(id as i32, Some(&data)).size().width, 1);
+        }
+        assert_eq!(covers.0.borrow().len(), CACHE_SIZE);
+        assert!(!covers.0.borrow().iter().any(|(id, _)| *id == 0));
+        covers.remove(1);
+        assert_eq!(covers.get(1, Some(&png(2))).size().width, 2);
     }
 
     #[test]
     fn unknown_invalid_and_active_content_are_rejected() {
-        assert_eq!(
-            response(Covers::default().get("/covers/../other").as_deref()).status(),
-            404
-        );
         for data in [
+            "",
             "data:image/png;base64,?",
+            "data:image/png;base64,YQ==",
             "data:image/svg+xml;base64,YQ==",
             "data:text/html;base64,YQ==",
+            "https://example.invalid",
+            &png(2049),
         ] {
-            assert_eq!(response(Some(&data.to_owned())).status(), 404);
+            assert!(image(data).is_none());
         }
     }
 }

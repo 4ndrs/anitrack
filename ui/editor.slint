@@ -1,0 +1,337 @@
+import { App } from "types.slint";
+import { Action, Eyebrow, Press, Field, Page, CloseButton } from "controls.slint";
+
+export component StatusChoice inherits Press {
+    private property <int> highlight;
+    label: "Status · " + App.tabs[App.draft-status];
+    background: #0b1622;
+    border-radius: 5px;
+    height: 43px;
+    clicked => {
+        root.highlight = App.draft-status;
+        choices.show();
+    }
+    Text { x: 12px; color: #d9e6f4; font-size: 14px; text: App.tabs[App.draft-status]; }
+    Path {
+        x: parent.width - 22px;
+        width: 8px;
+        height: 11px;
+        commands: "M0 4L4 0L8 4 M0 7L4 11L8 7";
+        stroke: #d9e6f4;
+        stroke-width: 1.5px;
+    }
+    function select(index: int) {
+        App.draft-status = index;
+        App.touch("status");
+        choices.close();
+    }
+    choices := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: App.tabs.length * 34px + 8px;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+        keys := FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    choices.close();
+                } else if event.text == Key.Return || event.text == Key.Space {
+                    root.select(root.highlight);
+                } else if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                    root.highlight = clamp(root.highlight + (event.text == Key.DownArrow ? 1 : -1), 0, App.tabs.length - 1);
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
+            Rectangle {
+                border-radius: 6px;
+                background: #0b1622;
+                border-width: 1px;
+                border-color: #38506a;
+                for status[i] in App.tabs: Rectangle {
+                    y: 4px + i * 34px;
+                    height: 34px;
+                    width: parent.width - 8px;
+                    border-radius: 4px;
+                    background: i == root.highlight ? #1b344c : transparent;
+                    Text {
+                        x: 8px;
+                        text: status;
+                        font-size: 14px;
+                        color: i == App.draft-status ? #68caff : #d9e6f4;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        moved => { root.highlight = i; }
+                        clicked => { root.select(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component FormItem inherits Rectangle {
+    in property <string> label;
+    in property <int> index;
+    in property <length> available;
+    in property <bool> narrow;
+    private property <int> columns: narrow ? 2 : 3;
+    private property <length> gap: narrow ? 14px : 22px;
+    x: mod(index, columns) * (self.width + gap);
+    y: floor(index / columns) * (self.height + gap);
+    width: (available + gap) / columns - gap;
+    height: 72px;
+    Text { x: 0px; y: 2px; color: #9eb4ca; font-size: 14px; text: root.label; }
+    Rectangle { y: 29px; height: parent.height - self.y; @children }
+}
+
+component NumberField inherits Field {
+    trailing: 22px;
+    in property <int> maximum;
+    in property <int> scale: 1;
+    function step(delta: int) {
+        root.value = clamp(round(root.value.to-float() * root.scale) + delta, 0, root.maximum * root.scale) / root.scale;
+        root.edited();
+    }
+    Rectangle {
+        x: parent.width - 28px;
+        width: 16px;
+        height: 22px;
+        border-radius: 4px;
+        background: #192532;
+        for direction[i] in [1, -1]: TouchArea {
+            y: i * 11px;
+            height: 11px;
+            enabled: root.enabled;
+            mouse-cursor: pointer;
+            clicked => { root.step(direction); }
+            Path {
+                width: 9px;
+                height: 4px;
+                commands: "M0 4L4.5 0L9 4";
+                visible: i == 0;
+                stroke: parent.has-hover ? #3db4f2 : #d9e6f4;
+                stroke-width: 1.3px;
+            }
+            Path {
+                width: 9px;
+                height: 4px;
+                commands: "M0 0L4.5 4L9 0";
+                visible: i == 1;
+                stroke: parent.has-hover ? #3db4f2 : #d9e6f4;
+                stroke-width: 1.3px;
+            }
+        }
+    }
+}
+
+export component Editor inherits Rectangle {
+    private property <bool> available: !App.loading-fields && !App.fields-unavailable;
+    private property <bool> active: App.panel == "editor" && App.confirm == "" && !App.busy;
+    // The confirmation buttons disappear when editing resumes. Keep Esc
+    // routed through a focus target that lives as long as this editor.
+    init => { if root.active { editor-page.focus(); } }
+    changed active => { if root.active { editor-page.focus(); } }
+    changed available => { if root.active { editor-page.focus(); } }
+    private property <bool> narrow: self.width <= 620px;
+    private property <length> gutter: narrow ? 18px : 32px;
+    background: #151f2e;
+    editor-page := Page {
+        active: root.active;
+        extent: max(self.height, fields.y + fields.height + 26px);
+        Rectangle {
+            y: 0px;
+            height: 124px;
+            WindowMoveArea {}
+            background: @linear-gradient(112deg, #244561, #192c41 65%, #142539);
+            Rectangle {
+                x: root.gutter;
+                y: parent.height + 20px - self.height;
+                width: root.narrow ? 65px : 84px;
+                height: self.width * 265 / 185;
+                border-radius: 4px;
+                clip: true;
+                background: #0b1622;
+                drop-shadow-color: #0004;
+                drop-shadow-blur: 14px;
+                drop-shadow-offset-y: 4px;
+                Image { source: App.selected.cover; width: 100%; height: 100%; image-fit: cover; }
+            }
+            Eyebrow { x: heading.x; y: heading.y - 22px; color: #7acfff; text: "EDIT LIST ENTRY"; }
+            heading := Text {
+                x: root.gutter + (root.narrow ? 79px : 106px);
+                y: parent.height - self.height - 22px;
+                width: parent.width - self.x - 56px;
+                height: min(74px, self.preferred-height);
+                overflow: elide;
+                text: App.selected.title;
+                wrap: word-wrap;
+                font-size: root.narrow ? 17px : 21px;
+                color: #eff7ff;
+            }
+            CloseButton { x: parent.width - 48px; y: 10px; enabled: root.active; clicked => { App.close(); } }
+        }
+        if !root.available: Rectangle {
+            y: 190px;
+            width: parent.width - 2 * root.gutter;
+            height: 160px;
+            Text {
+                y: 0px;
+                width: parent.width;
+                wrap: word-wrap;
+                text: App.loading-fields ? "Loading entry…" : App.error;
+                color: App.loading-fields ? #c9d7e3 : #ff879b;
+                font-size: 15px;
+            }
+            if App.fields-unavailable && !App.loading-fields: Action {
+                y: 105px;
+                label: "Retry";
+                enabled: root.active;
+                clicked => { App.retry-fields(); }
+            }
+        }
+        fields := Rectangle {
+            visible: root.available;
+            y: root.narrow ? 158px : 166px;
+            width: root.width - root.gutter * 2;
+            height: root.available ? buttons.y + buttons.height : 200px;
+            FormItem {
+                index: 0; available: fields.width; narrow: root.narrow; label: "Status";
+                StatusChoice { enabled: root.active; }
+            }
+            FormItem {
+                index: 1; available: fields.width; narrow: root.narrow; label: "Score / 10";
+                NumberField { label: "Score / 10"; enabled: root.active; maximum: 10; scale: 10; value <=> App.draft-score; }
+            }
+            FormItem {
+                index: 2; available: fields.width; narrow: root.narrow; label: "Episode progress";
+                NumberField { label: "Episode progress"; enabled: root.active; maximum: App.selected.total > 0 ? App.selected.total : 2147483647; value <=> App.draft-progress; }
+            }
+            FormItem {
+                index: 3; available: fields.width; narrow: root.narrow; label: "Start date";
+                Field {
+                    label: "Start date"; enabled: root.active; placeholder: "YYYY-MM-DD"; ink: #68aee7;
+                    value <=> App.draft-start;
+                    edited => { App.touch("startedAt"); }
+                }
+            }
+            FormItem {
+                index: 4; available: fields.width; narrow: root.narrow; label: "Finish date";
+                Field {
+                    label: "Finish date"; enabled: root.active; placeholder: "YYYY-MM-DD"; ink: #68aee7;
+                    value <=> App.draft-finish;
+                    edited => { App.touch("completedAt"); }
+                }
+            }
+            last := FormItem {
+                index: 5; available: fields.width; narrow: root.narrow; label: "Total rewatches";
+                NumberField {
+                    label: "Total rewatches"; enabled: root.active; maximum: 1000;
+                    value <=> App.draft-repeat;
+                    edited => { App.touch("repeat"); }
+                }
+            }
+            partial := Text {
+                x: 0px;
+                y: last.y + last.height + 10px;
+                height: App.partial-start || App.partial-finish ? 24px : 0px;
+                visible: self.height > 0px;
+                color: #ffbf65;
+                font-size: 13px;
+                text: App.partial-start && App.partial-finish ? "Partial start and finish dates kept unless replaced."
+                    : App.partial-start ? "Partial start date kept unless replaced." : "Partial finish date kept unless replaced.";
+            }
+            Text { x: 0px; y: partial.y + partial.height + 14px; color: #9eb4ca; font-size: 14px; text: "Notes"; }
+            notes := Field {
+                y: partial.y + partial.height + 41px;
+                height: max(108px, root.height - fields.y - self.y - 90px - error.height);
+                enabled: root.active;
+                multiline: true;
+                label: "Notes";
+                value <=> App.draft-notes;
+            }
+            error := Text {
+                y: notes.y + notes.height + 10px;
+                width: parent.width;
+                height: self.text == "" ? 0px : self.preferred-height + 4px;
+                text: App.busy ? "Removing entry…" : App.error;
+                color: #ff879b;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+            buttons := Rectangle {
+                y: error.y + error.height + 12px;
+                height: 42px;
+                Press {
+                    x: 0px; width: 56px; label: "Delete";
+                    enabled: root.active && App.can-add;
+                    opacity: self.enabled ? 1 : 0.55;
+                    clicked => { App.remove(); }
+                    Text { x: 0px; text: parent.label; font-size: 15px; color: parent.hovered ? #ff879b : #9fadbd; }
+                }
+                Action { x: save.x - self.width - 12px; label: "Cancel"; enabled: root.active; clicked => { App.close(); } }
+                save := Action {
+                    x: parent.width - self.width;
+                    width: 88px;
+                    primary: true;
+                    label: "Save";
+                    enabled: root.active;
+                    clicked => { App.save(); }
+                }
+            }
+        }
+    }
+}
+
+export component Confirmation inherits Rectangle {
+    background: #020811bd;
+    TouchArea {}
+    init => { cancel.focus(); }
+    Rectangle {
+        width: min(420px, parent.width * 0.94);
+        height: min(parent.height - 44px, message.extent + 114px);
+        background: #151f2e;
+        border-radius: 10px;
+        drop-shadow-color: #0009;
+        drop-shadow-blur: 60px;
+        message := Page {
+            y: 24px;
+            width: parent.width - 48px;
+            height: parent.height - 114px;
+            extent: body.y + body.height;
+            title := Text {
+                y: 0px;
+                width: parent.width;
+                text: App.confirm-title;
+                wrap: word-wrap;
+                font-size: 19px;
+                font-weight: 700;
+                color: #eff7ff;
+            }
+            body := Text {
+                y: title.height + 12px;
+                width: parent.width;
+                text: App.confirm-message;
+                wrap: word-wrap;
+                font-size: 14px;
+                color: #c9d7e3;
+            }
+        }
+        cancel := Action {
+            x: confirm.x - 12px - self.width;
+            y: confirm.y;
+            label: App.confirm-cancel;
+            clicked => { App.answer(false); }
+        }
+        confirm := Action {
+            x: parent.width - self.width - 24px;
+            y: parent.height - self.height - 24px;
+            label: App.confirm-accept;
+            danger: true;
+            clicked => { App.answer(true); }
+        }
+    }
+}

@@ -14,8 +14,9 @@ git archive HEAD | tar -xf - -C "$stage/$name"
 cd "$stage/$name"
 mkdir -p .cargo
 cargo vendor --locked --versioned-dirs vendor > .cargo/config.toml
-# Resolve using only the archive contents, with an empty registry cache.
-CARGO_HOME="$stage/empty" cargo metadata --frozen --format-version 1 > /dev/null
+# Verify resolution and collect notices exclusively from the archive contents.
+export CARGO_HOME="$stage/empty" CARGO_NET_OFFLINE=true
+cargo metadata --frozen --format-version 1 > /dev/null
 python3 scripts/notices.py
 mv target/packages/THIRD-PARTY-NOTICES.txt .
 cp LICENSE THIRD-PARTY-NOTICES.txt "$out/"

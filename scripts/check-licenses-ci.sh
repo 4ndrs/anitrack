@@ -8,4 +8,3 @@ curl -fsSL --retry 3 "https://github.com/EmbarkStudios/cargo-deny/releases/downl
 echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $dir/tool.tar.gz" | sha256sum -c
 tar -xzf "$dir/tool.tar.gz" -C "$dir" "$tool/cargo-deny"
 PATH="$dir/$tool:$PATH" cargo deny --locked check licenses
-cmp node_modules/tailwindcss/LICENSE packaging/tailwind-LICENSE

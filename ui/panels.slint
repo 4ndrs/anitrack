@@ -1,0 +1,238 @@
+import { Account } from "account.slint";
+import { Catalog } from "catalog.slint";
+import { Editor, Confirmation } from "editor.slint";
+import { App, Anime } from "types.slint";
+import { Action, Eyebrow, CloseButton, Page } from "controls.slint";
+
+component Stat inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    Text { x: 0px; y: 0px; color: #85a1bb; font-size: 12px; text: root.label; }
+    Text { x: 0px; y: 22px; color: #e3edf6; font-size: 15px; font-weight: 700; text: root.value; }
+}
+
+component Fact inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <color> ink: #adc0d2;
+    height: max(21px, value.preferred-height);
+    label := Text { x: 0px; color: #829bb2; font-size: 14px; text: root.label; }
+    value := Text {
+        x: label.width + 20px;
+        width: parent.width - self.x;
+        horizontal-alignment: right;
+        wrap: word-wrap;
+        color: root.ink;
+        font-size: 14px;
+        text: root.value;
+    }
+}
+
+component Details inherits Page {
+    init => { root.focus(); }
+    private property <Anime> entry: App.selected;
+    private property <bool> show-notes: entry.notes != "";
+    extent: body.y + body.height + 44px;
+    body := Rectangle {
+        y: 28px;
+        width: root.width - 56px;
+        height: synopsis.y + synopsis.height + (root.show-notes ? 72px + notes.height : 0px);
+        poster := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * 0.32;
+            height: self.width * 265 / 185;
+            border-radius: 6px;
+            clip: true;
+            background: #151f2e;
+            if root.entry.cover.width == 0: Text { color: #829bb2; font-size: 13px; text: "No cover"; }
+            if root.entry.cover.width > 0: Image { source: root.entry.cover; width: 100%; height: 100%; image-fit: cover; }
+        }
+        heading := Rectangle {
+            x: poster.width + 22px;
+            y: max(0px, (poster.height - self.height) / 2);
+            width: parent.width - self.x;
+            height: metadata.y + metadata.height;
+            title := Text {
+                y: 0px;
+                width: parent.width;
+                text: root.entry.title;
+                color: root.entry.accent;
+                font-size: 24px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            subtitle := Text {
+                y: title.height + 5px;
+                width: parent.width;
+                height: self.text == "" ? 0px : self.preferred-height;
+                wrap: word-wrap;
+                text: root.entry.native-title;
+                color: #b5c5d5;
+                font-size: 14px;
+            }
+            metadata := Text {
+                x: 0px;
+                y: subtitle.y + subtitle.height + 5px;
+                width: parent.width;
+                wrap: word-wrap;
+                text: (root.entry.season == "" ? "" : root.entry.season + " ") + root.entry.meta;
+                color: root.entry.accent;
+                font-size: 14px;
+            }
+        }
+        stats := Rectangle {
+            y: max(poster.height, heading.y + heading.height) + 26px;
+            height: 77px;
+            border-radius: 8px;
+            background: #192a3d;
+            Stat { x: 16px; y: 17px; label: "My list"; value: root.entry.status; }
+            Stat {
+                x: 16px + parent.width * 0.36;
+                y: 17px;
+                label: "Episodes";
+                value: "\{root.entry.progress} / " + (root.entry.total > 0 ? "\{root.entry.total}" : "?");
+            }
+            Stat { x: 16px + parent.width * 0.65; y: 17px; label: "My score"; value: root.entry.score == "" || root.entry.score == "0" ? "—" : root.entry.score + "/10"; }
+        }
+        genres := Rectangle {
+            x: 0px;
+            y: stats.y + stats.height + 26px;
+            visible: root.entry.genres != "";
+            width: min(parent.width, tags.preferred-width + 20px);
+            height: self.visible ? max(25px, tags.height + 10px) : 0px;
+            border-radius: 13px;
+            background: root.entry.accent;
+            tags := Text {
+                width: parent.width - 20px;
+                wrap: word-wrap;
+                font-size: 11px;
+                font-weight: 700;
+                color: #0b1622;
+                text: root.entry.genres;
+            }
+        }
+        average := Fact {
+            y: genres.y + genres.height + (genres.visible ? 22px : 0px);
+            label: "Average score";
+            value: root.entry.average > 0 ? "\{root.entry.average}%" : "—";
+            ink: root.entry.average > 0 ? #7bd555 : #adc0d2;
+        }
+        release := Fact {
+            y: average.y + 30px;
+            label: "Release status";
+            value: root.entry.release-status == "" ? "—" : root.entry.release-status;
+        }
+        studio := Fact {
+            y: release.y + release.height + 9px;
+            label: "Studio";
+            value: root.entry.studio == "" ? "—" : root.entry.studio;
+        }
+        divider := Rectangle { y: studio.y + studio.height + 26px; height: 1px; background: #253344; }
+        Text { x: 0px; y: divider.y + 21px; color: #e3edf6; font-size: 16px; font-weight: 700; text: "Synopsis"; }
+        synopsis := Text {
+            y: divider.y + 54px;
+            width: parent.width;
+            wrap: word-wrap;
+            line-height-factor: 1.4;
+            color: #adc0d2;
+            font-size: 14px;
+            text: root.entry.synopsis == "" ? "No synopsis available." : root.entry.synopsis;
+        }
+        if root.show-notes: Text {
+            x: 0px;
+            y: synopsis.y + synopsis.height + 30px;
+            color: #e3edf6;
+            font-size: 16px;
+            font-weight: 700;
+            text: "Notes";
+        }
+        notes := Text {
+            y: synopsis.y + synopsis.height + 62px;
+            width: parent.width;
+            wrap: word-wrap;
+            line-height-factor: 1.4;
+            color: #adc0d2;
+            font-size: 14px;
+            text: root.show-notes ? root.entry.notes : "";
+        }
+    }
+}
+
+component Drawer inherits Rectangle {
+    in property <bool> account;
+    private property <bool> opened: App.panel == (account ? "account" : "details");
+    private property <float> slide;
+    private property <float> dim;
+    states [
+        open when root.opened: {
+            root.slide: 1;
+            root.dim: 1;
+            in {
+                animate slide { duration: 240ms; easing: ease-out; }
+                animate dim { duration: 200ms; easing: ease-out; }
+            }
+            out {
+                animate slide, dim { duration: 190ms; easing: ease-in; }
+            }
+        }
+    ]
+    if root.opened || root.slide > 0: Rectangle {
+        Rectangle { background: #020811bf; opacity: root.dim; }
+        TouchArea { clicked => { if root.opened { App.close(); } } }
+        Rectangle {
+            x: root.account ? self.width * (root.slide - 1) : parent.width - self.width * root.slide;
+            width: min(470px, parent.width * 0.94);
+            background: #101b29;
+            drop-shadow-color: #02081166;
+            drop-shadow-blur: 56px;
+            drop-shadow-offset-x: root.account ? 16px : -16px;
+            TouchArea {}
+            Rectangle {
+                y: 0px;
+                height: 64px;
+                background: #151f2e;
+                WindowMoveArea {}
+                Eyebrow {
+                    x: 28px;
+                    text: root.account ? "ACCOUNT" : "ANIME DETAILS";
+                    color: root.account ? #3db4f2 : App.selected.accent;
+                }
+                CloseButton {
+                    x: parent.width - self.width - 22px;
+                    drawer: true;
+                    enabled: root.opened && !App.busy;
+                    clicked => { App.close(); }
+                }
+            }
+            Rectangle {
+                y: 64px;
+                height: parent.height - self.y;
+                if root.account: Account {}
+                if !root.account: Details {}
+            }
+        }
+    }
+}
+
+export component Panels inherits Rectangle {
+    Drawer { account: true; }
+    Drawer {}
+    if App.panel == "catalog": Rectangle {
+        background: #020811c9;
+        TouchArea {}
+        Catalog {
+            width: min(parent.width, clamp(parent.width * 0.94, 740px, 940px));
+            height: min(parent.height, clamp(parent.height * 0.88, 500px, 754px));
+        }
+    }
+    if App.panel == "editor": Rectangle {
+        background: #020811c9;
+        TouchArea {}
+        Editor {
+            width: clamp(parent.width * 0.94, 480px, 760px);
+            height: clamp(parent.height * 0.92, 440px, 650px);
+        }
+        if App.confirm != "": Confirmation {}
+    }
+}
