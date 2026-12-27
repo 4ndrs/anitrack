@@ -64,12 +64,10 @@ pub fn advance(
             let count = fields.get("repeat").and_then(Value::as_u64).ok_or(
                 "Select Sync list to load the rewatch count before finishing this rewatch.",
             )?;
-            if count >= 1000 {
-                return Err(
-                    "Rewatch limit reached. Choose a count of 1000 or less in the editor.".into(),
-                );
-            }
-            changes.insert("repeat".into(), json!(count + 1));
+            changes.insert(
+                "repeat".into(),
+                json!(if count < 1000 { count + 1 } else { count }),
+            );
         }
         return Ok(());
     }

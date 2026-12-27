@@ -353,6 +353,46 @@ fn remove_pending(conn: &mut SqliteConnection, edit: &Edit) -> diesel::QueryResu
         == 1)
 }
 
+pub fn cache_conflict(edit: &Edit, fields: &Map<String, Value>) -> AppResult<()> {
+    cache_conflict_on(&mut connection()?, edit, fields)
+}
+
+fn cache_conflict_on(
+    conn: &mut SqliteConnection,
+    edit: &Edit,
+    fields: &Map<String, Value>,
+) -> AppResult<()> {
+    conn.transaction(|conn| {
+        // A failed refresh never applies the snapshot. Keep only the conflicting
+        // counterpart so the editor can show and validate the pending dates.
+        let current = diesel::sql_query(
+            "SELECT * FROM pending_progress WHERE user_id = ? AND id = ?
+            AND EXISTS (SELECT 1 FROM settings WHERE key = 'library_owner' AND value = ?)",
+        )
+        .bind::<BigInt, _>(edit.user_id)
+        .bind::<Integer, _>(edit.id)
+        .bind::<Text, _>(edit.user_id.to_string())
+        .get_result::<Edit>(conn)
+        .optional()?;
+        if current.as_ref() != Some(edit) {
+            return Ok(());
+        }
+        if let Some(data) = editor_data_on(conn, edit.id)? {
+            let mut cached: Map<String, Value> = serde_json::from_str(&data)?;
+            let pending = edit.values()?;
+            for key in ["startedAt", "completedAt"] {
+                if !pending.contains_key(key)
+                    && let Some(date) = fields.get(key)
+                {
+                    cached.insert(key.into(), date.clone());
+                }
+            }
+            put_fields(conn, edit.id, &serde_json::to_string(&cached)?)?;
+        }
+        Ok(())
+    })
+}
+
 pub fn editor_data(id: i32) -> AppResult<Option<String>> {
     editor_data_on(&mut connection()?, id)
 }
@@ -639,6 +679,14 @@ mod tests {
             let change = json!({"progress":new});
             check(status, old, Some(12), &blank, change.clone(), &change);
         }
+        check(
+            "REPEATING",
+            11,
+            Some(12),
+            &json!({"repeat":1001}),
+            json!({"progress":12}),
+            &json!({"progress":12,"status":"COMPLETED","repeat":1001}),
+        );
         let rewatch = json!({"repeat":2,"startedAt":full,"completedAt":full});
         check(
             "REPEATING",
@@ -707,6 +755,57 @@ mod tests {
     }
 
     #[test]
+    fn a_later_note_cannot_resubmit_a_rejected_finish_date() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(conn, 4, &Changes::default()).unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (17,'CURRENT','A',5,6,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let entry = diesel::sql_query("SELECT * FROM entries")
+            .get_result::<Entry>(conn)
+            .unwrap();
+        let finish = json!({"year":2026,"month":12,"day":27});
+        let start = json!({"year":2026,"month":12,"day":28});
+        put_fields(
+            conn,
+            17,
+            r#"{"startedAt":null,"completedAt":null,"notes":"original"}"#,
+        )
+        .unwrap();
+        let save = |conn: &mut SqliteConnection, values| {
+            save_changes_on(
+                conn,
+                4,
+                &entry,
+                serde_json::from_value(values).unwrap(),
+                &finish,
+            )
+        };
+        let (pending, _) = save(conn, json!({"progress":6})).unwrap();
+        crate::sync::tests::retry_conflict(pending.clone(), |edit, fields| {
+            cache_conflict_on(conn, edit, fields)
+        });
+        assert!(save(conn, json!({"notes":"later"})).is_err());
+        let cached: Value =
+            serde_json::from_str(&editor_data_on(conn, 17).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            cached,
+            json!({"startedAt":start,"completedAt":finish,"notes":"original"})
+        );
+        let (fixed, _) = save(conn, json!({"completedAt":start,"notes":"later"})).unwrap();
+        assert_eq!(fixed.values().unwrap()["completedAt"], start);
+        assert_eq!(fixed.values().unwrap()["notes"], "later");
+        let remote = serde_json::from_value(json!({"startedAt":finish})).unwrap();
+        cache_conflict_on(conn, &pending, &remote).unwrap();
+        apply_to(conn, 5, &Changes::default()).unwrap();
+        cache_conflict_on(conn, &fixed, &remote).unwrap();
+        let cached: Value =
+            serde_json::from_str(&editor_data_on(conn, 17).unwrap().unwrap()).unwrap();
+        assert_eq!(cached["startedAt"], start);
+    }
+
+    #[test]
     fn rewatch_needs_a_known_count_or_an_explicit_choice() {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
@@ -733,13 +832,7 @@ mod tests {
                 .contains("Sync list")
         );
         put_fields(conn, 1, r#"{"repeat":1000}"#).unwrap();
-        assert!(
-            finish(conn, json!({"progress":1}))
-                .unwrap_err()
-                .to_string()
-                .contains("1000")
-        );
-        let (edit, status) = finish(conn, json!({"progress":1,"repeat":1000})).unwrap();
+        let (edit, status) = finish(conn, json!({"progress":1})).unwrap();
         assert_eq!(status, "COMPLETED");
         assert_eq!(edit.values().unwrap()["repeat"], 1000);
     }

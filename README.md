@@ -85,9 +85,8 @@ A one-episode movie goes straight from **Planning** to **Completed**.
 AniTrack fills empty start and finish dates with the local day you recorded
 the first and last episodes, including offline. It leaves existing and
 partial dates alone. Finishing a rewatch increases the count and keeps the
-original dates. If the count is missing, select **Sync list** first. At
-the 1000-rewatch limit, set the count explicitly in the editor. To keep
-1000, change the count and restore it before saving. Lowering progress or
+original dates. At the limit, the count stays at 1000. If the count is
+missing, select **Sync list** first. Lowering progress or
 adding episodes while **On hold** or **Dropped** leaves the status and
 dates alone.
 
@@ -97,8 +96,10 @@ in AniTrack. Amber progress means the edit is awaiting confirmation. If the uplo
 fails, select **Sync list** to retry. The latest local count takes precedence
 over edits made elsewhere while it was pending. Pending edits survive restarts
 and belong to the account that made them. AniTrack never recreates deleted
-AniList entries. If a pending date conflicts with a date on AniList, correct
-the start or finish date in the editor and select **Sync list** again.
+AniList entries. If a pending date conflicts with a date on AniList, the
+editor shows both dates. Correct the start or finish date before saving
+other changes to that entry. If the account isn’t cached, correct the
+conflicting date on AniList instead. Then select **Sync list** again.
 
 ## Entry editor
 

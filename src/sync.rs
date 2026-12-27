@@ -404,6 +404,7 @@ async fn retry_edits(
     api: &mut Api<'_>,
     records: &mut HashMap<i32, Record>,
     edits: Vec<storage::Edit>,
+    conflict: impl FnOnce(&storage::Edit, &serde_json::Map<String, Value>) -> AppResult<()>,
     mut confirm: impl FnMut(&storage::Edit, Option<&storage::ProgressResult>) -> AppResult<()>,
 ) -> AppResult<()> {
     for edit in edits {
@@ -418,8 +419,10 @@ async fn retry_edits(
             _ => record.fields.get(key) == Some(value),
         });
         let saved = if !matches {
-            crate::progress::validate_dates(&record.fields,&values)
-                .map_err(|_| "Dates conflict with AniList. Correct the pending entry’s start or finish date in the editor, then select Sync list.")?;
+            if crate::progress::validate_dates(&record.fields, &values).is_err() {
+                conflict(&edit, &record.fields)?;
+                return Err("Dates conflict with AniList. Correct the pending entry’s dates in the editor, or on AniList if this account is not cached, then select Sync list again.".into());
+            }
             let saved = upload(api, &edit).await?;
             for (key, value) in values {
                 match key.as_str() {
@@ -500,6 +503,7 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
         &mut api,
         &mut records,
         storage::pending(user_id)?,
+        storage::cache_conflict,
         |edit, saved| {
             if !storage::acknowledge(edit, saved.filter(|_| same_library))? {
                 return Err("Pending edit changed during sync".into());
@@ -784,8 +788,14 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn retry_rechecks_dates_before_upload_or_acknowledgement() {
+    fn no_conflict(_: &storage::Edit, _: &serde_json::Map<String, Value>) -> AppResult<()> {
+        panic!("unexpected conflict")
+    }
+
+    pub(crate) fn retry_conflict(
+        edit: storage::Edit,
+        conflict: impl FnOnce(&storage::Edit, &serde_json::Map<String, Value>) -> AppResult<()>,
+    ) {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -798,15 +808,6 @@ pub(crate) mod tests {
                     token: "",
                     next: Instant::now(),
                     report: &mut |_| {},
-                };
-                let edit = storage::Edit {
-                    id: 17,
-                    user_id: 4,
-                    progress: 6,
-                    patch: Some(
-                        json!({"progress":6,"completedAt":{"year":2026,"month":12,"day":27}})
-                            .to_string(),
-                    ),
                 };
                 let mut records = HashMap::from([(
                     17,
@@ -821,7 +822,7 @@ pub(crate) mod tests {
                         .unwrap(),
                     },
                 )]);
-                let error = retry_edits(&mut api, &mut records, vec![edit], |_, _| {
+                let error = retry_edits(&mut api, &mut records, vec![edit], conflict, |_, _| {
                     panic!("must remain pending")
                 })
                 .await
@@ -916,7 +917,7 @@ pub(crate) mod tests {
                         fields: Default::default(),
                     },
                 )]);
-                retry_edits(&mut api, &mut records, vec![edit], confirm)
+                retry_edits(&mut api, &mut records, vec![edit], no_conflict, confirm)
                     .await
                     .unwrap();
                 assert_eq!(records[&1].status, "COMPLETED");
@@ -985,23 +986,41 @@ pub(crate) mod tests {
                     Ok(())
                 };
                 assert!(
-                    retry_edits(&mut api, &mut records, vec![edit.clone()], &mut confirm)
-                        .await
-                        .is_err()
+                    retry_edits(
+                        &mut api,
+                        &mut records,
+                        vec![edit.clone()],
+                        no_conflict,
+                        &mut confirm
+                    )
+                    .await
+                    .is_err()
                 );
                 assert_eq!(records[&17].progress, 5);
                 api.next = Instant::now();
-                retry_edits(&mut api, &mut records, vec![edit.clone()], &mut confirm)
-                    .await
-                    .unwrap();
+                retry_edits(
+                    &mut api,
+                    &mut records,
+                    vec![edit.clone()],
+                    no_conflict,
+                    &mut confirm,
+                )
+                .await
+                .unwrap();
                 assert_eq!(records[&17].progress, 6);
                 assert_eq!(records[&17].status, "COMPLETED");
                 assert_eq!(records[&17].fields["repeat"], 3);
                 assert_eq!(records[&17].fields["completedAt"]["day"], 26);
                 // After a lost response, an already matching snapshot needs no network call.
-                retry_edits(&mut api, &mut records, vec![edit], &mut confirm)
-                    .await
-                    .unwrap();
+                retry_edits(
+                    &mut api,
+                    &mut records,
+                    vec![edit],
+                    no_conflict,
+                    &mut confirm,
+                )
+                .await
+                .unwrap();
                 assert_eq!(
                     confirmed,
                     [(17, "COMPLETED".into(), 3), (17, "COMPLETED".into(), 3)]
