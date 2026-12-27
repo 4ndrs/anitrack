@@ -23,16 +23,10 @@ so the web engine matches its helper processes. It also needs SQLite,
 OpenSSL 3, D-Bus and a running Secret Service provider for login.
 Use a recent distribution with a compatible glibc. CI builds on Ubuntu 24.04.
 
-From the download directory, substitute your version as needed.
-
-```sh
-install -Dm755 AniTrack-0.1.0-x86_64.AppImage "$HOME/.local/bin/anitrack"
-"$HOME/.local/bin/anitrack"
-```
-
-If FUSE is unavailable, run `"$HOME/.local/bin/anitrack" --appimage-extract-and-run`.
-Replace the file to upgrade. If switching to Portage, move the local copy out
-of your PATH so it doesn't shadow /usr/bin/anitrack.
+Follow the [AppImage install and update steps](../README.md#appimage-on-x86_64)
+for release downloads. For a manual Actions build, use the extracted AppImage
+filename in the install command. If switching to Portage, move the local copy
+out of your PATH so it doesn't shadow `/usr/bin/anitrack`.
 
 ### macOS
 
@@ -62,27 +56,10 @@ pinned SHA-256 values before rebuilding.
 ## Gentoo source install
 
 The [4ndrs Gentoo overlay](https://github.com/4ndrs/gentoo-overlay)
-provides a live ebuild that compiles the latest AniTrack default branch
-with Cargo. Local working tree changes are excluded. The build uses the
-committed CSS and lockfile, so it needs neither Node nor the Dioxus CLI.
-
-With Git and `app-eselect/eselect-repository` installed, register and sync the overlay as root.
-
-```sh
-eselect repository add 4ndrs git https://github.com/4ndrs/gentoo-overlay.git
-emaint sync -r 4ndrs
-```
-
-Add the following line to `/etc/portage/package.accept_keywords` or to a
-file inside it if it is a directory.
-
-```text
-=media-video/anitrack-9999::4ndrs **
-```
-
-Run `emerge --ask =media-video/anitrack-9999::4ndrs` to install or rebuild
-from the latest source. Syncing the overlay refreshes the build recipe.
-Rebuilding fetches the latest application code.
+provides versioned ebuilds and a live ebuild that follows the default branch.
+The builds use the committed CSS and Cargo lockfile. See the
+[Gentoo overlay instructions](../README.md#gentoo-overlay) for installation and
+updates.
 
 If migrating from the old manual overlay, replace the `::anitrack-local`
 keyword entry and disable the old local repository after verifying the
