@@ -75,25 +75,38 @@ studio information.
 
 After upgrading, select **Sync list** once to associate the cached library
 with your AniList account. Hover over a cover or tab to the circular controls.
-Use **−** and **+** to adjust episodes. When AniList confirms a change,
-AniTrack updates the watch status and rewatch count from the response. If
-AniList marks the series as completed after the last episode, the entry moves
-to **Completed** without a list sync.
+Use **−** and **+** to adjust episodes. Starting a planned title moves it
+to **Watching**, even when the episode total is unknown. Reaching the last
+episode of a planned or currently watched title moves it to **Completed**.
+A one-episode movie goes straight from **Planning** to **Completed**.
 
 ![Episode controls and edit pencil on a completed title](docs/previews/progress.png)
 
-AniTrack saves each change in SQLite before sending the new episode count to
-AniList. Amber progress means the edit is awaiting confirmation. If the upload
+AniTrack fills empty start and finish dates with the local day you recorded
+the first and last episodes, including offline. It leaves existing and
+partial dates alone. Finishing a rewatch increases the count and keeps the
+original dates. If the count is missing, select **Sync list** first. At
+the 1000-rewatch limit, set the count explicitly in the editor. To keep
+1000, change the count and restore it before saving. Lowering progress or
+adding episodes while **On hold** or **Dropped** leaves the status and
+dates alone.
+
+AniTrack saves each change in SQLite before sending it to AniList. Once
+AniList confirms the change, its status, dates and rewatch count appear
+in AniTrack. Amber progress means the edit is awaiting confirmation. If the upload
 fails, select **Sync list** to retry. The latest local count takes precedence
 over edits made elsewhere while it was pending. Pending edits survive restarts
 and belong to the account that made them. AniTrack never recreates deleted
-AniList entries.
+AniList entries. If a pending date conflicts with a date on AniList, correct
+the start or finish date in the editor and select **Sync list** again.
 
 ## Entry editor
 
 Hover over a cover and select the pencil to edit status, episode progress,
 score (0–10 in tenths), start and finish dates, total rewatches and multiline
-notes. Save queues only changed fields. Cancel discards the draft.
+notes. Increasing progress follows the same rules as the episode controls.
+Your explicit status, date and rewatch choices take precedence, including
+dates you clear. Save queues the changes. Cancel discards the draft.
 
 ![Entry editor showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
 

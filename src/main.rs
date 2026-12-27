@@ -3,6 +3,7 @@ mod covers;
 mod details;
 mod dialog;
 mod editor;
+mod progress;
 mod storage;
 mod sync;
 mod window;
@@ -343,11 +344,6 @@ fn App() -> Element {
         }
         editing.set(true);
         let session = editor::Session {
-            previous: pending
-                .peek()
-                .iter()
-                .find(|e| e.id == entry.id)
-                .map(|e| (**e).clone()),
             cover: entry
                 .cover_url
                 .as_deref()
@@ -391,27 +387,17 @@ fn App() -> Element {
         let Some(progress) = next_episode(entry.progress, entry.episodes, delta) else {
             return;
         };
-        let mut edit = storage::Edit {
-            patch: None,
-            user_id,
-            id,
-            progress,
-        };
-        if let Some(previous) = pending
-            .peek()
-            .iter()
-            .find(|p| p.id == id && p.patch.is_some())
-        {
-            if let Err(e) = previous.values().and_then(|values| edit.merge(values)) {
-                message.set(format!("Could not merge pending edits: {e}"));
+        let changes = serde_json::Map::from_iter([("progress".into(), progress.into())]);
+        let (edit, status) = match storage::save_changes(user_id, entry, changes) {
+            Ok(saved) => saved,
+            Err(e) => {
+                message.set(format!("Could not save episode locally: {e}"));
                 return;
             }
-        }
-        if let Err(e) = storage::queue(edit.clone()) {
-            message.set(format!("Could not save episode locally: {e}"));
-            return;
-        }
-        Rc::make_mut(entry).progress = progress;
+        };
+        let item = Rc::make_mut(entry);
+        item.progress = progress;
+        item.status = status;
         submit.call(edit);
     });
     let needs_sync = owner().is_none()
