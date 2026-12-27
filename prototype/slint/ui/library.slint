@@ -4,8 +4,15 @@ import { Action, Eyebrow, Press, Field, Page } from "controls.slint";
 component Header inherits Rectangle {
     background: #151f2e;
     height: 72px;
+    private property <length> gap: self.width <= 600px ? 8px : 16px;
+    private property <length> inset: self.width <= 600px ? 8px : self.width <= 700px ? 20px : 16px;
+    WindowMoveArea {
+        x: 0px;
+        width: account.x - root.gap;
+        TouchArea { double-clicked => { Demo.zoom-window(); } }
+    }
     logo := Image {
-        x: parent.width > 700px ? parent.width * 0.06 : 20px;
+        x: parent.width > 700px ? parent.width * 0.06 : root.inset;
         width: 34px;
         height: 34px;
         source: @image-url("../../../packaging/icons/anitrack.svg");
@@ -18,20 +25,21 @@ component Header inherits Rectangle {
         font-size: 23px;
         letter-spacing: -0.7px;
     }
-    if self.width > 700px: Text {
-        x: account.x - 16px - self.width;
+    if Demo.read-only || self.width > 700px: Text {
+        x: account.x - root.gap - self.width;
         font-size: 12px;
         color: #71869b;
-        text: "Offline demo";
+        text: Demo.read-only ? "Read only" : "Offline demo";
     }
     account := Action {
-        x: sync.x - 16px - self.width;
+        x: sync.x - root.gap - self.width;
         label: "Account";
         enabled: Demo.panel == "";
         clicked => { Demo.open("account", 0); }
     }
     sync := Action {
-        x: parent.width - self.width - 16px;
+        // Leave room for the window's close button.
+        x: parent.width - root.inset - 32px - root.gap - self.width;
         label: "Sync list";
         primary: true;
         enabled: false;
@@ -163,16 +171,22 @@ component Card inherits Rectangle {
     in property <Anime> entry;
     in property <length> poster-height;
     private property <bool> active: Demo.panel == "";
+    private property <bool> editable: active && !Demo.read-only;
     private property <bool> hot: active && (details.hovered || pencil.hovered || minus.hovered
         || plus.hovered || details.focused || pencil.focused || minus.focused || plus.focused);
-    height: poster-height + 10px + title.preferred-height;
+    height: poster-height + 10px + title.height;
     Rectangle {
         y: 0px;
         height: root.poster-height;
         clip: true;
         border-radius: 4px;
         background: #151f2e;
-        Image {
+        if root.entry.cover.width == 0: Text {
+            text: "No cover";
+            font-size: 13px;
+            color: #829bb2;
+        }
+        if root.entry.cover.width > 0: Image {
             width: 100%;
             height: 100%;
             source: root.entry.cover;
@@ -196,13 +210,15 @@ component Card inherits Rectangle {
                 font-size: 11px;
                 font-weight: 700;
                 color: #e3edf6;
-                text: "\{root.entry.progress} / \{root.entry.total}";
+                text: "\{root.entry.progress} / " + (root.entry.total > 0 ? "\{root.entry.total}" : "?");
             }
         }
     }
     title := Text {
         y: root.poster-height + 10px;
         width: parent.width;
+        height: min(40px, self.preferred-height);
+        overflow: elide;
         wrap: word-wrap;
         font-weight: 700;
         font-size: 14px;
@@ -216,6 +232,7 @@ component Card inherits Rectangle {
         clicked => { Demo.open("details", root.entry.id); }
     }
     Rectangle {
+        visible: !Demo.read-only;
         opacity: root.hot ? 1 : 0;
         animate opacity { duration: 120ms; easing: ease; }
         pencil := RoundButton {
@@ -224,7 +241,7 @@ component Card inherits Rectangle {
             width: 34px;
             label: "Edit " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.active;
+            enabled: root.editable;
             clicked => { Demo.open("editor", root.entry.id); }
             Path {
                 width: 18px;
@@ -242,7 +259,7 @@ component Card inherits Rectangle {
             y: root.poster-height - 70px;
             label: "Decrease episode progress for " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.active && root.entry.progress > 0;
+            enabled: root.editable && root.entry.progress > 0;
             clicked => { Demo.step(root.entry.id, -1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "−"; }
         }
@@ -251,7 +268,7 @@ component Card inherits Rectangle {
             y: root.poster-height - 70px;
             label: "Increase episode progress for " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.active && root.entry.progress < root.entry.total;
+            enabled: root.editable && root.entry.progress < root.entry.total;
             clicked => { Demo.step(root.entry.id, 1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "+"; }
         }
@@ -267,10 +284,21 @@ export component Library inherits Rectangle {
     private property <int> columns: max(1, floor((content + gap) / (gap + (narrow ? 130px : 160px))));
     private property <length> cell: (content + gap) / columns - gap;
     private property <length> poster: cell * 265 / 185;
-    // Reserve room for a second line when the sample titles wrap.
-    private property <length> stride: poster + (cell < 170px ? 50px : 30px) + (narrow ? 25px : 38px);
+    // Reserve two lines for long titles. The drawer shows the full title.
+    private property <length> stride: poster + 50px + (narrow ? 25px : 38px);
     private property <length> grid-top: top + 362px;
-    private property <bool> compact: list.offset + top + 56.5px <= 28px;
+    // Keep one spare row on either side while scrolling. Indexing the model
+    // here also bounds cover decoding to the cards near the viewport.
+    private property <length> scrolled: -list.offset - grid-top;
+    private property <int> first-row: max(0, floor(scrolled / stride) - 1);
+    private property <int> end-row: max(0, ceil((scrolled + list.height) / stride) + 1);
+    private property <int> first: first-row * columns;
+    private property <int> card-count: max(0, min(Demo.rows.length, end-row * columns) - first);
+    private property <bool> compact: !Demo.read-only && list.offset + top + 56.5px <= 28px;
+    private property <int> tab: Demo.tab;
+    private property <string> query: Demo.query;
+    changed tab => { list.offset = 0px; }
+    changed query => { list.offset = 0px; }
 
     Header { y: 0px; }
     list := Page {
@@ -342,12 +370,12 @@ export component Library inherits Rectangle {
             Text { y: 60px; font-size: 16px; color: #c9d7e3; text: "Nothing here yet"; }
             Text { y: 84px; font-size: 15px; color: #9fadbd; text: "Try a different search or status."; }
         }
-        for item[i] in Demo.rows: Card {
+        for i in root.card-count: Card {
             x: root.inset + mod(i, root.columns) * (root.cell + root.gap);
-            y: root.grid-top + floor(i / root.columns) * root.stride;
+            y: root.grid-top + (root.first-row + floor(i / root.columns)) * root.stride;
             width: root.cell;
             poster-height: root.poster;
-            entry: item;
+            entry: Demo.rows[root.first + i];
         }
         // Keep the tabs in the same scroll surface so wheel and swipe still
         // move the list when the pointer is over the pinned row.
@@ -358,7 +386,7 @@ export component Library inherits Rectangle {
             compact: root.compact;
             gap: root.narrow ? 20px : 30px;
         }
-        FindButton {
+        if !Demo.read-only: FindButton {
             x: root.inset + root.content - self.width;
             y: max(root.top + 56.5px, -list.offset + 28px) - self.height / 2;
             compact: root.compact;

@@ -5,6 +5,8 @@ export struct Anime {
     title: string,
     synopsis: string,
     year: int,
+    format: string,
+    release-status: string,
     studio: string,
     genres: string,
     average: int,
@@ -20,6 +22,8 @@ export struct Anime {
 }
 
 export global Demo {
+    in-out property <bool> read-only;
+    callback zoom-window();
     in-out property <string> version;
     in-out property <[Anime]> rows;
     in-out property <[Anime]> catalog;

@@ -193,7 +193,8 @@ export component Page inherits Rectangle {
         @children
     }
     if root.limit > 0px: Rectangle {
-        x: parent.width - 8px;
+        // Keep the thumb clear of the frameless window's Linux resize border.
+        x: parent.width - (Platform.os == OperatingSystemType.linux ? 14px : 8px);
         y: 6px;
         width: 7px;
         height: parent.height - 12px;

@@ -5,14 +5,18 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedString};
+use slint::{
+    ComponentHandle, LogicalPosition, Model, ModelExt, PhysicalSize, Rgb8Pixel, SharedString,
+};
 
 use crate::{AppWindow, Demo, create_app};
 
 const DESKTOP: PhysicalSize = PhysicalSize::new(1280, 800);
 const NARROW: PhysicalSize = PhysicalSize::new(560, 800);
+const LONG_TITLE: &str = "Paper Train 0001 and the Station Beyond the Mountain Where Every Letter Finds Its Way Home Before the First Snow";
 // Targets are in logical pixels relative to the 1280 × 800 content area.
 const WATCHING: (f32, f32) = (80., 304.);
 const COMPLETED: (f32, f32) = (194., 304.);
@@ -22,6 +26,14 @@ const COVER: (f32, f32) = (135., 605.);
 const EDIT: (f32, f32) = (75., 521.);
 const INCREMENT: (f32, f32) = (159., 691.);
 const SCROLL_AREA: (f32, f32) = (740., 650.);
+const SCROLLBAR_END: (f32, f32) = (
+    if cfg!(target_os = "linux") {
+        1269.
+    } else {
+        1275.
+    },
+    793.,
+);
 const PINNED_FIND: (f32, f32) = (1210., 100.);
 const EDITOR_STATUS: (f32, f32) = (360., 292.);
 const EDITOR_NOTES: (f32, f32) = (360., 510.);
@@ -31,7 +43,8 @@ const SAVE: (f32, f32) = (944., 678.);
 const FIND: (f32, f32) = (1160., 189.);
 const CATALOG_FIRST_RESULT: (f32, f32) = (286., 250.);
 const CATALOG_ADD: (f32, f32) = (1020., 494.);
-const ACCOUNT: (f32, f32) = (1110., 36.);
+const ACCOUNT: (f32, f32) = (1062., 36.);
+const CLOSE_WINDOW: (f32, f32) = (1248., 36.);
 const RESET: (f32, f32) = (235., 297.);
 
 struct OffscreenPlatform {
@@ -60,6 +73,60 @@ struct OffscreenApp {
 
 impl OffscreenApp {
     fn new() -> Self {
+        Self::build(create_app)
+    }
+
+    // Screenshots always use built-in art and an isolated, generated database.
+    fn read_only() -> Self {
+        Self::build(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fictional.db");
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            crate::library::create_db(&conn);
+            conn.execute_batch(
+                "WITH RECURSIVE numbers(n) AS (
+                    VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 2004
+                 )
+                 INSERT INTO entries(status, title, progress, details)
+                 SELECT 'CURRENT', printf('Paper Train %04d', n), 3, '{}' FROM numbers",
+            )
+            .unwrap();
+            conn.execute("UPDATE entries SET title = ?1 WHERE id = 1", [LONG_TITLE])
+                .unwrap();
+            for (title, episodes, png) in [
+                (
+                    "The Amber Observatory",
+                    1,
+                    &include_bytes!("../assets/orbit.png")[..],
+                ),
+                ("Quiet Coast", 12, include_bytes!("../assets/coast.png")),
+                ("Gate of the Dawn", 24, include_bytes!("../assets/gate.png")),
+                (
+                    "Night Bus Express",
+                    13,
+                    include_bytes!("../assets/dusk.png"),
+                ),
+                ("Paper Mountains", 6, include_bytes!("../assets/peaks.png")),
+                (
+                    "Spring in Reverse",
+                    11,
+                    include_bytes!("../assets/garden.png"),
+                ),
+            ] {
+                let cover = format!("data:image/png;base64,{}", STANDARD.encode(png));
+                conn.execute(
+                    "INSERT INTO entries(status, title, progress, episodes, cover_data, details)
+                     VALUES('COMPLETED', ?1, ?2, ?2, ?3, '{}')",
+                    rusqlite::params![title, episodes, cover],
+                )
+                .unwrap();
+            }
+            drop(conn);
+            crate::create_with_library(crate::library::read(&path).unwrap())
+        })
+    }
+
+    fn build(build_ui: impl FnOnce() -> Result<AppWindow, slint::PlatformError>) -> Self {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
         let clock = Rc::new(Cell::new(Duration::ZERO));
         slint::platform::set_platform(Box::new(OffscreenPlatform {
@@ -68,7 +135,7 @@ impl OffscreenApp {
         }))
         .expect("install offscreen Slint platform");
 
-        let ui = create_app().expect("build demo component");
+        let ui = build_ui().expect("build test component");
         ui.show().expect("initialize component in memory");
         ui.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -308,6 +375,94 @@ fn demo_library_interactions() {
     app.key(Key::Escape);
     app.settle();
     assert!(app.demo().get_panel().is_empty());
+
+    app.click((COMPLETED.0, PINNED_FIND.1));
+    app.settle();
+    assert_eq!(app.demo().get_tab(), 1);
+    app.click(SEARCH);
+    app.type_text("test");
+    app.settle();
+    assert_eq!(app.demo().get_query(), "test", "new tabs start at the top");
+}
+
+#[test]
+fn read_only_cards_have_no_edit_targets() {
+    let mut app = OffscreenApp::read_only();
+    assert!(app.demo().get_read_only());
+    app.settle();
+    app.capture("read-only-long-title");
+    for target in [EDIT, INCREMENT] {
+        app.click(target);
+        app.settle();
+        assert_eq!(app.demo().get_panel(), "details");
+        let entry = app.demo().get_selected();
+        assert_eq!(entry.title, LONG_TITLE);
+        assert_eq!((entry.progress, entry.total), (3, 0));
+        assert!(entry.synopsis.is_empty());
+        if target == EDIT {
+            app.capture("read-only-details");
+        }
+        app.key(Key::Escape);
+        app.settle();
+        assert!(app.demo().get_panel().is_empty());
+    }
+
+    app.click(FIND);
+    app.settle();
+    assert!(app.demo().get_panel().is_empty());
+    app.click(ACCOUNT);
+    app.settle();
+    app.click(RESET);
+    app.settle();
+    assert_eq!(app.demo().get_panel(), "account");
+    app.capture("read-only-account");
+    app.key(Key::Escape);
+    app.settle();
+    assert!(app.demo().get_panel().is_empty());
+}
+
+#[test]
+fn read_only_grid_requests_visible_rows_and_reaches_the_last_title() {
+    let mut app = OffscreenApp::read_only();
+    let rows = app.demo().get_rows();
+    assert_eq!(rows.row_count(), 2004);
+    let requests = Rc::new(Cell::new(0));
+    let count = requests.clone();
+    app.demo().set_rows(
+        Rc::new(rows.map(move |entry| {
+            count.set(count.get() + 1);
+            entry
+        }))
+        .into(),
+    );
+    app.settle();
+    assert!(
+        (1..100).contains(&requests.get()),
+        "initial requests: {}",
+        requests.get()
+    );
+    app.click(SCROLLBAR_END);
+    app.settle();
+    app.click((1144., 605.));
+    app.settle();
+    assert_eq!(app.demo().get_panel(), "details");
+    assert_eq!(app.demo().get_selected().title, "Paper Train 2004");
+    app.key(Key::Escape);
+    app.settle();
+    app.click((COMPLETED.0, PINNED_FIND.1));
+    app.move_to((20., 750.));
+    app.settle();
+    let rows = app.demo().get_rows();
+    assert_eq!(rows.row_count(), 6);
+    assert!(rows.row_data(0).unwrap().cover.size().width > 0);
+    app.capture("read-only");
+    app.click(SEARCH);
+    app.type_text("coast");
+    app.settle();
+    assert_eq!(app.demo().get_rows().row_count(), 1);
+    app.click(COVER);
+    app.settle();
+    assert_eq!(app.demo().get_selected().title, "Quiet Coast");
 }
 
 #[test]
@@ -363,6 +518,12 @@ fn demo_details_and_editor() {
     app.key(Key::Return);
     app.settle();
     assert_eq!(app.demo().get_draft_status(), 1);
+    app.click(CLOSE_WINDOW);
+    app.settle();
+    assert_eq!(app.demo().get_confirm(), "discard");
+    app.click(KEEP_EDITING);
+    app.settle();
+    assert_eq!(app.demo().get_panel(), "editor");
     app.key(Key::Escape);
     app.settle();
     assert_eq!(app.demo().get_confirm(), "discard");

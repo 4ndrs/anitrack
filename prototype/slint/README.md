@@ -2,15 +2,31 @@
 
 This standalone experiment for [issue #42](https://github.com/4ndrs/anitrack/issues/42) evaluates Slint after the Blitz trial. Compare it with the Dioxus desktop app for cover layout, resize behavior, search and status navigation, and how the hover controls and drawers feel in use.
 
-Run from the repository root.
+The prototype requires the system SQLite development files used by the [desktop app build setup](../../README.md). Run from the repository root.
 
 ```sh
 cargo run --release --locked --manifest-path prototype/slint/Cargo.toml
 ```
 
-The prototype opens with a fictional, offline library. Changes last for the current session. AniList sync and persistent storage are outside the experiment. The editor and **Find anime** use in-window panels for this trial. A production port still needs to preserve native window lifetimes and positions, and retain Find anime search state as described in the [Find anime ADR](../../docs/adr/0001-native-find-anime.md) and [editor ADR](../../docs/adr/0002-editor-and-confirmation-lifetimes.md).
+The prototype opens with a fictional, offline library. Changes last for the current session. The prototype does not sync with AniList or save demo changes between launches. The editor and **Find anime** use in-window panels for this trial. A production port still needs to preserve native window lifetimes and positions, and retain Find anime search state as described in the [Find anime ADR](../../docs/adr/0001-native-find-anime.md) and [editor ADR](../../docs/adr/0002-editor-and-confirmation-lifetimes.md).
 
-## Try it
+Drag the header to move the window, double-click it to toggle zoom, or use **×** to close. On macOS, the prototype hides the native title bar and traffic lights and is intended to keep rounded corners and native resizing. On Linux, it disables the window frame.
+
+## Browse a cached library
+
+Close the regular AniTrack app before launching the prototype. Pass the path to an idle AniTrack SQLite database from the repository root.
+
+```sh
+cargo run --quiet --release --locked --manifest-path prototype/slint/Cargo.toml -- --library /path/to/anitrack.sqlite3
+```
+
+The prototype loads cached entries and their covers into memory and closes the database before showing the window. Search, status tabs and details are available for browsing. This mode skips database migrations and leaves out editing, private editor fields, **Find anime**, and **Reset sample library**. It makes no network requests.
+
+If the prototype reports a busy database or an active SQLite journal, leave the journal files in place. Close any app using the database. If the error persists, open and close regular AniTrack so SQLite can finish recovery, then retry with AniTrack closed.
+
+![Read-only Slint library on the Completed tab with fictional anime covers](../../docs/previews/slint-read-only.png)
+
+## Try the sample library
 
 1. Open **Completed** to see how the cover grid fills the window. Narrow the window to see the grid reflow.
 
@@ -38,7 +54,7 @@ The prototype opens with a fictional, offline library. Changes last for the curr
 
 ## Checks and observations
 
-The macOS offscreen software render showed six 174 × 249 px covers across the grid at 1280 × 800 and three columns at 560 px wide. The offscreen checks captured intermediate frames of the cover hover and details drawer animations and verified that the compact **Find anime** button remained clickable while scrolled. Native desktop interaction, hardware rendering and Linux behavior still need verification.
+The macOS offscreen software render showed six 174 × 249 px covers across the grid at 1280 × 800 and three columns at 560 px wide. The offscreen checks captured intermediate frames of the cover hover and details drawer animations and verified that the compact **Find anime** button remained clickable while scrolled. Native frame behavior, desktop interaction, hardware rendering and Linux behavior still need verification.
 
 Run the model and offscreen UI tests from the repository root. Set `ANITRACK_SLINT_SCREENSHOTS` to an output directory to save PNGs from the offscreen tests.
 

@@ -4,12 +4,14 @@ use model::{Draft, Library, TABS};
 use slint::{CloseRequestResponse, ComponentHandle, Model, VecModel};
 
 mod fixtures;
+mod frame;
 #[cfg(test)]
 mod headless;
+mod library;
 mod model;
 
 // Adapt only the data types required by the production transition rules.
-// The demo does not link SQLite, credentials, or the sync client.
+// Neither mode links production storage, credentials, or the sync client.
 #[path = "../../../src/progress.rs"]
 mod progress;
 mod storage {
@@ -22,8 +24,15 @@ mod storage {
 
 slint::include_modules!();
 
-fn main() -> Result<(), slint::PlatformError> {
-    create_app()?.run()
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let path = library::argument(std::env::args_os().skip(1))?;
+    let snapshot = path.as_deref().map(library::read).transpose()?;
+    frame::init()?;
+    let ui = match snapshot {
+        Some(snapshot) => create_with_library(snapshot)?,
+        None => create_app()?,
+    };
+    Ok(ui.run()?)
 }
 
 struct Session {
@@ -47,6 +56,8 @@ impl Session {
             title: e.title.into(),
             synopsis: e.synopsis.into(),
             year: 2025 - (id % 8) as i32,
+            format: "TV".into(),
+            release_status: "Finished".into(),
             studio: fixtures::STUDIOS[id % fixtures::STUDIOS.len()].into(),
             genres: fixtures::genres(e.title).into(),
             average: 88 - (id * 7 % 23) as i32,
@@ -170,8 +181,24 @@ impl Session {
     }
 }
 
-fn create_app() -> Result<AppWindow, slint::PlatformError> {
+fn window() -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    frame::connect(&ui);
+    let demo = ui.global::<Demo>();
+    demo.set_version(env!("CARGO_PKG_VERSION").into());
+    demo.set_tabs(TABS.map(|t| t.1.into()).into());
+    Ok(ui)
+}
+
+// Imported data never enters the editable demo session.
+fn create_with_library(snapshot: library::Library) -> Result<AppWindow, slint::PlatformError> {
+    let ui = window()?;
+    snapshot.connect(&ui);
+    Ok(ui)
+}
+
+fn create_app() -> Result<AppWindow, slint::PlatformError> {
+    let ui = window()?;
     let demo = ui.global::<Demo>();
     let session = Rc::new(RefCell::new(Session {
         library: Library::demo(),
@@ -179,8 +206,6 @@ fn create_app() -> Result<AppWindow, slint::PlatformError> {
         touched: HashSet::new(),
         closing_window: false,
     }));
-    demo.set_version(env!("CARGO_PKG_VERSION").into());
-    demo.set_tabs(TABS.map(|t| t.1.into()).into());
     demo.set_rows(session.borrow().rows.clone().into());
     session.borrow().refresh(&demo);
 

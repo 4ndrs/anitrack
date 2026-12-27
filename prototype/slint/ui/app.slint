@@ -1,10 +1,13 @@
 import { Demo, Anime } from "types.slint";
+import { CloseButton } from "controls.slint";
 import { Library } from "library.slint";
 import { Panels } from "panels.slint";
 export { Demo, Anime }
 
 export component AppWindow inherits Window {
-    title: "AniTrack · Slint offline demo";
+    title: Demo.read-only ? "AniTrack · Read only" : "AniTrack · Slint offline demo";
+    no-frame: Platform.os == OperatingSystemType.linux;
+    resize-border-width: 6px;
     icon: @image-url("../../../packaging/icons/anitrack.svg");
     background: #0b1622;
     preferred-width: 1280px;
@@ -15,6 +18,10 @@ export component AppWindow inherits Window {
 
     keys := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.control && event.text == "w") {
+                root.close();
+                return accept;
+            }
             if (event.text == Key.Escape) {
                 if (Demo.confirm != "") {
                     Demo.answer(false);
@@ -29,5 +36,14 @@ export component AppWindow inherits Window {
         }
         Library {}
         Panels {}
+        // Keep the window close button reachable beside the editor on wide screens.
+        if Demo.panel == "" || (Demo.panel == "editor" && root.width >= 880px): CloseButton {
+            drawer: true;
+            label: "Close window";
+            x: root.width - self.width - (root.width <= 600px ? 8px : root.width <= 700px ? 20px : 16px);
+            y: 20px;
+            enabled: Demo.confirm == "";
+            clicked => { root.close(); }
+        }
     }
 }
