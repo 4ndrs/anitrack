@@ -513,6 +513,11 @@ body:has(dialog[open]) .list-scroll {
   margin-left: 0;
   box-shadow: 16px 0 56px #02081166;
 }
+.account-version {
+  flex: none;
+  padding: 12px 28px 44px;
+  font-size: 12px;
+}
 .account-summary {
   display: flex;
   align-items: center;
