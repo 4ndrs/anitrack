@@ -10,6 +10,14 @@ See [Install and release AniTrack](docs/releases.md) for Linux AppImage, macOS D
 
 Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and `dx serve --desktop`. Re-run `npm run css` after changing Tailwind classes or styles. Linux also needs the system libraries listed in the Dioxus desktop documentation, including WebKitGTK and GTK development packages, plus a running Secret Service provider for storing the access token.
 
+## Check the version
+
+Open **Account** to see the running version in the lower-left corner, even
+before connecting to AniList. From a terminal, run `anitrack -v` or
+`anitrack --version` to print the same line without opening a window.
+
+![Signed-out Account pane showing AniTrack 0.2.2 in the lower-left corner](docs/previews/version.png)
+
 ## Connect
 
 1. In AniList developer settings create an application with redirect URL `https://anilist.co/api/v2/oauth/pin`.

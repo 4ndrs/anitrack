@@ -117,7 +117,17 @@ const TABS: [(&str, &str); 6] = [
     ("REPEATING", "Rewatching"),
 ];
 
+const VERSION: &str = concat!("AniTrack ", env!("CARGO_PKG_VERSION"));
+
 fn main() {
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "-v" || arg == "--version")
+    {
+        println!("{VERSION}");
+        return;
+    }
+
     let window = dioxus::desktop::WindowBuilder::new().with_title("AniTrack");
 
     // Keep the native frame for macOS corner clipping under our custom header.
@@ -724,6 +734,7 @@ fn AccountDrawer(
                 div { class: "details-scroll", tabindex: "0",
                     AccountPanel { profile, connecting, busy: busy || closing(), full, message }
                 }
+                footer { class: "account-version", "{VERSION}" }
             }
         }
     }
