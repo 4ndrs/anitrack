@@ -1,0 +1,59 @@
+export struct Anime {
+    id: int,
+    cover: image,
+    accent: color,
+    title: string,
+    synopsis: string,
+    year: int,
+    studio: string,
+    genres: string,
+    average: int,
+    status: string,
+    progress: int,
+    total: int,
+    listed: bool,
+    notes: string,
+    score: string,
+    repeat: int,
+    start: string,
+    finish: string,
+}
+
+export global Demo {
+    in-out property <string> version;
+    in-out property <[Anime]> rows;
+    in-out property <[Anime]> catalog;
+    in-out property <Anime> selected;
+    in-out property <int> tab;
+    in-out property <[string]> tabs;
+    in-out property <[int]> counts;
+    in-out property <string> query;
+    in-out property <string> catalog-query;
+    in-out property <string> panel;
+    in-out property <bool> previewing;
+    in-out property <string> confirm;
+    in-out property <string> error;
+    in-out property <int> draft-status;
+    in-out property <string> draft-progress;
+    in-out property <string> draft-repeat;
+    in-out property <string> draft-score;
+    in-out property <string> draft-notes;
+    in-out property <string> draft-start;
+    in-out property <string> draft-finish;
+
+    callback select-tab(int);
+    callback step(int, int);
+    callback open(string, int);
+    callback close();
+    callback save();
+    callback preview(int);
+    callback add(int);
+    callback remove();
+    callback answer(bool);
+    callback reset();
+    callback touch(string);
+    callback filter();
+    callback search-catalog();
+    changed query => { self.filter(); }
+    changed catalog-query => { self.search-catalog(); }
+}

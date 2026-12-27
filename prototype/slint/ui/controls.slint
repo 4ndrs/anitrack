@@ -1,0 +1,226 @@
+export component Eyebrow inherits Text {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 2px;
+    color: #3db4f2;
+}
+
+export component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> hovered: pointer.has-hover;
+    out property <bool> focused: keys.has-focus && keys.keyboard;
+
+    callback clicked();
+    accessible-role: button;
+    accessible-label: self.label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        private property <bool> keyboard;
+        focus-gained(reason) => { self.keyboard = reason == FocusReason.tab-navigation; }
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        // Even a disabled episode button must consume clicks above the card.
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => {
+            if root.enabled {
+                keys.focus();
+                keys.keyboard = false;
+                root.clicked();
+            }
+        }
+    }
+    if root.focused: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-width: 2px;
+        border-color: #68caff;
+        border-radius: parent.border-radius + 2px;
+    }
+}
+
+export component Action inherits Press {
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <length> size: 15px;
+    width: caption.preferred-width + 30px;
+    height: 42px;
+    border-radius: 5px;
+    background: danger ? #ff879b : primary ? (self.hovered ? #80d2ff : #3db4f2)
+        : (self.hovered ? #2a3c50 : #202d3d);
+    opacity: self.enabled ? 1 : 0.55;
+    caption := Text {
+        text: root.label;
+        font-size: root.size;
+        font-weight: 700;
+        color: root.primary || root.danger ? #0b1622 : #b5c5d5;
+    }
+}
+
+export component CloseButton inherits Press {
+    in property <bool> drawer;
+    label: "Close";
+    width: drawer ? 32px : 36px;
+    height: self.width;
+    border-radius: 5px;
+    background: self.hovered && drawer ? #bc4050 : transparent;
+    Text {
+        text: "×";
+        color: root.hovered ? white : #adc0d2;
+        font-size: root.drawer ? 20px : 26px;
+    }
+}
+
+export component Field inherits Rectangle {
+    in-out property <string> value <=> input.text;
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> clearable;
+    in property <bool> enabled: true;
+    in property <bool> multiline;
+    in property <length> size: 14px;
+    in property <length> pad: clearable ? 15px : 12px;
+    in property <color> ink: #d9e6f4;
+    callback edited();
+    callback accepted();
+    forward-focus: input;
+    border-radius: 5px;
+    background: #0b1622;
+    height: 43px;
+    if root.enabled && input.has-focus: Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: root.border-radius + 2px;
+        border-color: #3db4f2;
+        border-width: 2px;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: text;
+        clicked => { input.focus(); }
+    }
+    viewport := Flickable {
+        x: root.pad;
+        y: root.multiline ? 10px : 0px;
+        width: parent.width - root.pad * 2 - (root.clearable ? 24px : 0px);
+        height: parent.height - self.y * 2;
+        content-width: root.multiline ? self.width : max(self.width, input.preferred-width + 2px);
+        content-height: max(self.height, input.preferred-height);
+        interactive: root.multiline && root.enabled;
+        if root.value == "": Text {
+            x: 0px;
+            color: #71869b;
+            text: root.placeholder;
+            font-size: root.size;
+        }
+        input := TextInput {
+            x: 0px;
+            y: 0px;
+            width: viewport.content-width;
+            height: viewport.content-height;
+            enabled: root.enabled;
+            accessible-label: root.label;
+            color: root.ink;
+            font-size: root.size;
+            single-line: !root.multiline;
+            wrap: root.multiline ? word-wrap : no-wrap;
+            vertical-alignment: root.multiline ? top : center;
+            line-height-factor: root.multiline ? 1.25 : 1;
+            selection-background-color: #27628e;
+            selection-foreground-color: white;
+            edited => { root.edited(); }
+            accepted => { root.accepted(); }
+            cursor-position-changed(pos) => {
+                if !root.multiline {
+                    viewport.content-x = min(0px, max(viewport.width - self.width,
+                        clamp(viewport.content-x, -pos.x, viewport.width - pos.x - 2px)));
+                } else {
+                    viewport.content-y = min(0px, max(viewport.height - self.height,
+                        clamp(viewport.content-y, -pos.y, viewport.height - pos.y - 22px)));
+                }
+            }
+        }
+    }
+    if root.clearable && root.value != "": Press {
+        x: parent.width - 39px;
+        width: 34px;
+        height: parent.height;
+        label: "Clear search";
+        enabled: root.enabled;
+        clicked => {
+            root.value = "";
+            viewport.content-x = 0px;
+            root.edited();
+            input.focus();
+        }
+        Path {
+            width: 15px;
+            height: 12px;
+            fill: parent.hovered ? #d9e6f4 : #9fadbd;
+            commands: "M0 6L6 0H15V12H6Z M6 4L8 6L6 8L7.5 9.5L9.5 7.5L11.5 9.5L13 8L11 6L13 4L11.5 2.5L9.5 4.5L7.5 2.5Z";
+        }
+    }
+}
+
+// Use the same thin scroll indicator on every platform.
+export component Page inherits Rectangle {
+    in property <length> extent;
+    in property <bool> active: true;
+    in-out property <length> offset <=> view.content-y;
+    private property <length> limit: max(0px, extent - self.height);
+    changed limit => { root.offset = clamp(root.offset, -root.limit, 0px); }
+    clip: true;
+    view := Flickable {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: max(self.height, root.extent);
+        interactive: root.active;
+        @children
+    }
+    if root.limit > 0px: Rectangle {
+        x: parent.width - 8px;
+        y: 6px;
+        width: 7px;
+        height: parent.height - 12px;
+        thumb := Rectangle {
+            y: -root.offset / root.limit * (parent.height - self.height);
+            width: 5px;
+            height: max(24px, parent.height * root.height / root.extent);
+            background: drag.has-hover ? #577795 : #38506a;
+            border-radius: 2px;
+        }
+        drag := TouchArea {
+            enabled: root.active;
+            private property <length> initial;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    self.initial = self.mouse-y - thumb.y;
+                    if self.initial < 0px || self.initial > thumb.height {
+                        self.initial = thumb.height / 2;
+                        self.scroll();
+                    }
+                }
+            }
+            moved => { if self.pressed { self.scroll(); } }
+            function scroll() {
+                root.offset = -root.limit * clamp((self.mouse-y - self.initial)
+                    / (self.height - thumb.height), 0, 1);
+            }
+        }
+    }
+}

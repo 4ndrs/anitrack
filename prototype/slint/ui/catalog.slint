@@ -1,0 +1,228 @@
+import { Demo, Anime } from "types.slint";
+import { Action, Eyebrow, Press, Field, Page, CloseButton } from "controls.slint";
+import { StatusChoice } from "editor.slint";
+
+component Result inherits Press {
+    in property <Anime> entry;
+    private property <bool> selected: Demo.previewing && Demo.selected.id == entry.id;
+    label: entry.title;
+    height: 86px;
+    background: selected ? #1b344c : self.hovered ? #192c40 : transparent;
+    border-radius: 6px;
+    clicked => { Demo.preview(root.entry.id); }
+    if root.selected: Rectangle { x: 0px; width: 3px; border-radius: 2px; background: #3db4f2; }
+    Rectangle {
+        x: 10px;
+        width: 46px;
+        height: 66px;
+        clip: true;
+        border-radius: 3px;
+        Image { source: root.entry.cover; width: 100%; height: 100%; image-fit: cover; }
+    }
+    Rectangle {
+        x: 68px;
+        width: parent.width - self.x - 10px;
+        height: title.height + (root.entry.listed ? 44px : 22px);
+        title := Text {
+            y: 0px;
+            width: parent.width;
+            wrap: word-wrap;
+            font-weight: 700;
+            font-size: 14px;
+            text: root.entry.title;
+            color: #e3edf6;
+        }
+        Text {
+            x: 0px;
+            y: title.height + 5px;
+            font-size: 12px;
+            text: "TV · \{root.entry.year} · \{root.entry.total} ep";
+            color: #a3b6c9;
+        }
+        if root.entry.listed: Text {
+            x: 0px;
+            y: title.height + 27px;
+            font-size: 12px;
+            text: "✓ " + root.entry.status;
+            color: #6dcaff;
+        }
+    }
+}
+
+component Preview inherits Page {
+    in property <bool> narrow;
+    private property <Anime> entry: Demo.selected;
+    extent: body.y + body.height + 26px;
+    private property <int> selection: entry.id;
+    changed selection => { root.offset = 0px; }
+    body := Rectangle {
+        y: root.narrow ? 18px : 26px;
+        width: root.width - self.y * 2;
+        height: synopsis.y + synopsis.height;
+        poster := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: min(142px, parent.width * 0.3);
+            height: self.width * 265 / 185;
+            clip: true;
+            border-radius: 5px;
+            Image { source: root.entry.cover; width: 100%; height: 100%; image-fit: cover; }
+        }
+        Rectangle {
+            x: poster.width + 20px;
+            y: (poster.height - self.height) / 2;
+            width: parent.width - self.x;
+            height: title.height + 84px;
+            Eyebrow { x: 0px; y: 0px; text: "FINISHED"; }
+            title := Text {
+                y: 20px;
+                width: parent.width;
+                text: root.entry.title;
+                color: #eef6ff;
+                font-size: root.narrow ? 18px : 22px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            Text {
+                x: 0px;
+                y: title.height + 32px;
+                text: "TV · \{root.entry.year} · \{root.entry.total} ep";
+                color: #c9d7e3;
+                font-size: 14px;
+            }
+            Text {
+                x: 0px;
+                y: title.height + 60px;
+                text: "\{root.entry.average}% average score";
+                color: #6dcaff;
+                font-weight: 700;
+                font-size: 14px;
+            }
+        }
+        actions := Rectangle {
+            y: poster.height + 22px;
+            height: 76px;
+            Rectangle { y: 0px; height: 1px; background: #2a394b; }
+            if root.entry.listed: Text {
+                x: 0px;
+                text: "✓ Already on your list · " + root.entry.status;
+                color: #83dbbb;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            if !root.entry.listed: Rectangle {
+                StatusChoice { x: 0px; width: add.x - 10px; }
+                add := Action {
+                    x: parent.width - self.width;
+                    width: 114px;
+                    label: "Add to list";
+                    primary: true;
+                    size: 14px;
+                    clicked => { Demo.add(root.entry.id); }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: #2a394b; }
+        }
+        Text { x: 0px; y: actions.y + 101px; color: #6dcaff; font-size: 14px; text: root.entry.genres; }
+        Text { x: 0px; y: actions.y + 123px; color: #c9d7e3; font-size: 14px; text: "Studio · " + root.entry.studio; }
+        synopsis := Text {
+            y: actions.y + 161px;
+            width: parent.width;
+            wrap: word-wrap;
+            line-height-factor: 1.4;
+            color: #b1c2d6;
+            font-size: 14px;
+            text: root.entry.synopsis;
+        }
+    }
+}
+
+export component Catalog inherits Rectangle {
+    private property <bool> narrow: self.width <= 720px;
+    private property <length> gutter: narrow ? 18px : 28px;
+    background: #151f2e;
+    init => { search.focus(); }
+    top := Rectangle {
+        y: 0px;
+        height: root.narrow ? 138px : 162px;
+        background: @linear-gradient(112deg, #203b55, #162537);
+        Eyebrow { x: root.gutter; y: root.narrow ? 18px : 24px; text: "OFFLINE DEMO"; color: #7acfff; }
+        Text {
+            x: root.gutter;
+            y: root.narrow ? 36px : 47px;
+            text: "Find anime";
+            color: #eef6ff;
+            font-size: 24px;
+            font-weight: 700;
+        }
+        search := Field {
+            x: root.gutter;
+            y: submit.y;
+            width: submit.x - self.x - 10px;
+            height: 42px;
+            size: 15px;
+            label: "Find anime";
+            placeholder: "Search the sample catalog…";
+            clearable: true;
+            value <=> Demo.catalog-query;
+            accepted => { Demo.search-catalog(); }
+        }
+        submit := Action {
+            x: parent.width - self.width - root.gutter;
+            y: parent.height - self.height - (root.narrow ? 18px : 24px);
+            width: 92px;
+            primary: true;
+            label: "Search";
+            clicked => { Demo.search-catalog(); }
+        }
+        CloseButton { x: parent.width - 48px; y: 10px; clicked => { Demo.close(); } }
+    }
+    if Demo.catalog.length == 0: Text {
+        y: top.height + 30px;
+        color: #a6bacf;
+        font-size: 15px;
+        text: "No matches in the sample catalog.";
+    }
+    if Demo.catalog.length > 0: Rectangle {
+        y: top.height;
+        height: root.height - self.y;
+        results := Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.narrow ? parent.width : parent.width * 0.36;
+            height: root.narrow ? 102px : parent.height;
+            background: #101b29;
+            if !root.narrow: Page {
+                extent: Demo.catalog.length * 86px + 16px;
+                for hit[i] in Demo.catalog: Result {
+                    width: results.width - 16px;
+                    y: 8px + i * 86px;
+                    entry: hit;
+                }
+            }
+            if root.narrow: Flickable {
+                content-height: self.height;
+                content-width: max(self.width, Demo.catalog.length * 210px + 16px);
+                for hit[i] in Demo.catalog: Result {
+                    width: 210px;
+                    x: 8px + i * 210px;
+                    y: 8px;
+                    entry: hit;
+                }
+            }
+        }
+        Rectangle {
+            x: root.narrow ? 0px : results.width;
+            y: root.narrow ? results.height : 0px;
+            width: parent.width - self.x;
+            height: parent.height - self.y;
+            if !Demo.previewing: Text {
+                y: 30px;
+                text: "Select a title to preview it.";
+                color: #a6bacf;
+                font-size: 15px;
+            }
+            if Demo.previewing: Preview { narrow: root.narrow; }
+        }
+    }
+}

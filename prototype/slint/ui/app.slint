@@ -1,0 +1,33 @@
+import { Demo, Anime } from "types.slint";
+import { Library } from "library.slint";
+import { Panels } from "panels.slint";
+export { Demo, Anime }
+
+export component AppWindow inherits Window {
+    title: "AniTrack · Slint offline demo";
+    icon: @image-url("../../../packaging/icons/anitrack.svg");
+    background: #0b1622;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 480px;
+    min-height: 480px;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (Demo.confirm != "") {
+                    Demo.answer(false);
+                } else if (Demo.panel != "") {
+                    Demo.close();
+                } else {
+                    Demo.query = "";
+                }
+                return accept;
+            }
+            return reject;
+        }
+        Library {}
+        Panels {}
+    }
+}
