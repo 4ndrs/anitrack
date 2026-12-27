@@ -1,3 +1,4 @@
+use crate::progress::{self, date_input};
 use crate::{
     TABS,
     storage::{self, AppResult, Edit, Entry},
@@ -8,6 +9,7 @@ use dioxus::desktop::{self, tao::event::Event};
 use dioxus::prelude::*;
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use tokio::sync::mpsc;
 
@@ -29,20 +31,6 @@ fn date_string(date: &Value) -> String {
         .collect::<Option<Vec<_>>>()
         .map(|v| v.join("-"))
         .unwrap_or_default()
-}
-
-fn date_input(s: &str) -> AppResult<Value> {
-    if s.is_empty() {
-        return Ok(json!({"year":null,"month":null,"day":null}));
-    }
-    let parts = s
-        .split('-')
-        .map(str::parse::<i32>)
-        .collect::<Result<Vec<_>, _>>()?;
-    let [year, month, day] = parts[..] else {
-        return Err("Use a complete date".into());
-    };
-    Ok(json!({"year":year,"month":month,"day":day}))
 }
 
 impl Draft {
@@ -112,33 +100,45 @@ impl Draft {
         Ok(values)
     }
 
-    fn save(
+    // Changing a field and returning it to its original value is still an
+    // explicit choice when progress would otherwise change that field.
+    fn save_fields(
         &self,
-        entry: &Entry,
-        user: i64,
-        mut data: Value,
-        previous: Option<&Edit>,
-    ) -> AppResult<Option<Edit>> {
-        let values = self.changes(&Self::new(entry, &data), entry.episodes)?;
-        if values.is_empty() {
-            return Ok(None);
-        }
-        let mut edit = Edit {
-            user_id: user,
-            id: entry.id,
-            progress: self.progress.parse()?,
-            patch: Some(serde_json::to_string(&values)?),
+        before: &Self,
+        total: Option<i32>,
+        touched: &HashSet<&str>,
+        data: &Value,
+    ) -> AppResult<Map<String, Value>> {
+        let mut values = self.changes(before, total)?;
+        let Some(n) = values.get("progress").and_then(Value::as_i64) else {
+            return Ok(values);
         };
-        if let Some(old) = previous {
-            edit.merge(old.values()?)?;
+        let old = before.progress.parse()?;
+        let Some(target) = progress::transition(&before.status, old, n as i32, total) else {
+            return Ok(values);
+        };
+        if touched.contains("status") {
+            values.insert("status".into(), json!(self.status));
         }
-        for (key, value) in values {
-            if key != "status" && key != "progress" {
-                data[key] = value;
+        if values.get("status").is_some_and(|manual| manual != target) {
+            return Ok(values);
+        }
+        if before.status == "REPEATING" {
+            if touched.contains("repeat") {
+                values.insert("repeat".into(), json!(self.repeat.parse::<i32>()?));
+            }
+        } else {
+            for (key, automatic) in [
+                ("startedAt", old == 0 && before.status == "PLANNING"),
+                ("completedAt", target == "COMPLETED"),
+            ] {
+                if automatic && touched.contains(key) && data.get(key).is_some_and(progress::empty)
+                {
+                    values.entry(key).or_insert(date_input("")?);
+                }
             }
         }
-        storage::save_editor(&edit, &self.status, &data.to_string())?;
-        Ok(Some(edit))
+        Ok(values)
     }
 }
 
@@ -146,7 +146,6 @@ impl Draft {
 pub struct Session {
     pub entry: Rc<Entry>,
     pub user: i64,
-    pub previous: Option<Edit>,
     pub cover: Option<std::sync::Arc<String>>,
 }
 
@@ -441,12 +440,7 @@ fn Fields(
     request: Callback<Intent>,
     finish: Callback<Outcome>,
 ) -> Element {
-    let Session {
-        entry,
-        user,
-        previous,
-        ..
-    } = current;
+    let Session { entry, user, .. } = current;
     let id = entry.id;
     let mut fields = use_resource(move || async move {
         sync::editor_data(user, id)
@@ -457,7 +451,7 @@ fn Fields(
         match &*fields.read() {
             None=>loading_fields(),
             Some(Err(msg))=>rsx!{div {class:"editor-body",p {"{msg}"} button {class:"subtle",onclick:move |_|fields.restart(),"Retry"}}},
-            Some(Ok(data))=>rsx!{EditForm {entry, user, previous, data:data.clone(),finish,request,dirty}}
+            Some(Ok(data))=>rsx!{EditForm {entry, user, data:data.clone(),finish,request,dirty}}
         }
     }
 }
@@ -466,7 +460,6 @@ fn Fields(
 fn EditForm(
     entry: Rc<Entry>,
     user: i64,
-    previous: Option<Edit>,
     data: Value,
     finish: Callback<Outcome>,
     request: Callback<Intent>,
@@ -474,6 +467,7 @@ fn EditForm(
 ) -> Element {
     let original = use_signal(|| Draft::new(&entry, &data));
     let mut draft = use_signal(|| original());
+    let mut touched = use_signal(HashSet::<&'static str>::new);
     // An OS close request can arrive before the next render.
     let mut change = move |field: fn(&mut Draft) -> &mut String, value: String| {
         let mut current = draft.write();
@@ -490,15 +484,18 @@ fn EditForm(
         form {class:"editor-body",onsubmit:move |event| {
             event.prevent_default();
             let current=draft();
-            match current.save(&entry,user,data.clone(),previous.as_ref()) {
-                Ok(Some(edit))=>finish.call(Outcome::Saved(edit,current.status)),
-                Ok(None)=>finish.call(Outcome::Closed),
+            match current.save_fields(&original.peek(),total,&touched.peek(),&data).and_then(|changes| {
+                if changes.is_empty() {return Ok(Outcome::Closed)}
+                let (edit,status) = storage::save_changes(user,&entry,changes)?;
+                Ok(Outcome::Saved(edit,status))
+            }) {
+                Ok(outcome)=>finish.call(outcome),
                 Err(e)=>error.set(e.to_string()),
             }
         },
             div {class:"editor-fields",
                 label {"Status"
-                    select {value:"{d.status}", onchange:move |e|change(|d| &mut d.status,e.value()),
+                    select {value:"{d.status}", onchange:move |e|{touched.write().insert("status");change(|d| &mut d.status,e.value())},
                         for (key,name) in TABS {option {value:key,selected:key==d.status,"{name}"}}
                     }
                 }
@@ -512,7 +509,7 @@ fn EditForm(
                     input {
                         r#type:"date",value:"{d.start}",
                         "data-empty":d.start.is_empty().to_string(),
-                        oninput:move |e|change(|d| &mut d.start,e.value())
+                        oninput:move |e|{touched.write().insert("startedAt");change(|d| &mut d.start,e.value())}
                     }
                     if partial_start {small {"Partial date kept unless replaced"}}
                 }
@@ -520,12 +517,12 @@ fn EditForm(
                     input {
                         r#type:"date",value:"{d.finish}",
                         "data-empty":d.finish.is_empty().to_string(),
-                        oninput:move |e|change(|d| &mut d.finish,e.value())
+                        oninput:move |e|{touched.write().insert("completedAt");change(|d| &mut d.finish,e.value())}
                     }
                     if partial_finish {small {"Partial date kept unless replaced"}}
                 }
                 label {"Total rewatches"
-                    input {r#type:"number",min:"0",max:"1000",required:true,value:"{d.repeat}",oninput:move |e|change(|d| &mut d.repeat,e.value())}
+                    input {r#type:"number",min:"0",max:"1000",required:true,value:"{d.repeat}",oninput:move |e|{touched.write().insert("repeat");change(|d| &mut d.repeat,e.value())}}
                 }
             }
             label {class:"editor-notes","Notes"
@@ -619,6 +616,47 @@ mod tests {
         assert_eq!(
             Value::Object(edited.changes(&before, None).unwrap()),
             json!({"completedAt":{"year":null,"month":null,"day":null}})
+        );
+    }
+
+    #[test]
+    fn explicit_choices_survive_restoring_original_values_while_advancing() {
+        let before = draft();
+        let mut d = before.clone();
+        d.progress = "12".into();
+        let touched = ["status", "completedAt", "repeat"].into_iter().collect();
+        let values = d
+            .save_fields(&before, Some(12), &touched, &Value::Null)
+            .unwrap();
+        assert_eq!(
+            Value::Object(values),
+            json!({"progress":12,"status":"CURRENT"})
+        );
+        let restored = ["completedAt", "repeat"].into_iter().collect();
+        let data = json!({"completedAt":null});
+        let finish = d.save_fields(&before, Some(12), &restored, &data).unwrap();
+        assert_eq!(
+            Value::Object(finish),
+            json!({"progress":12,"completedAt":{"year":null,"month":null,"day":null}})
+        );
+        let mut rewatch = before.clone();
+        rewatch.status = "REPEATING".into();
+        let mut final_episode = rewatch.clone();
+        final_episode.progress = "12".into();
+        let count = final_episode
+            .save_fields(&rewatch, Some(12), &restored, &data)
+            .unwrap();
+        assert_eq!(Value::Object(count), json!({"progress":12,"repeat":1}));
+        d.progress = "3".into();
+        let mid = d
+            .save_fields(&before, Some(12), &touched, &Value::Null)
+            .unwrap();
+        assert_eq!(Value::Object(mid), json!({"progress":3}));
+        d.progress = "2".into();
+        assert!(
+            d.save_fields(&before, Some(12), &touched, &Value::Null)
+                .unwrap()
+                .is_empty()
         );
     }
 

@@ -1,6 +1,7 @@
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Integer, Nullable, Text};
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
+use serde_json::{Map, Value};
 use std::error::Error;
 
 const MIGRATIONS: EmbeddedMigrations = embed_migrations!("migrations");
@@ -219,9 +220,20 @@ pub struct Edit {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProgressResult {
     pub status: String,
     pub repeat: u32,
+    pub started_at: Value,
+    pub completed_at: Value,
+}
+
+impl ProgressResult {
+    pub fn update_fields(&self, fields: &mut Map<String, Value>) {
+        fields.insert("repeat".into(), self.repeat.into());
+        fields.insert("startedAt".into(), self.started_at.clone());
+        fields.insert("completedAt".into(), self.completed_at.clone());
+    }
 }
 
 impl Edit {
@@ -260,10 +272,6 @@ pub fn pending(user_id: i64) -> AppResult<Vec<Edit>> {
             .bind::<BigInt, _>(user_id)
             .load(&mut connection()?)?,
     )
-}
-
-pub fn queue(edit: Edit) -> AppResult<()> {
-    queue_on(&mut connection()?, edit)
 }
 
 fn queue_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
@@ -324,7 +332,7 @@ fn acknowledge_on(
             if let Some(data) = editor_data_on(conn, edit.id)? {
                 let mut fields: serde_json::Map<String, serde_json::Value> =
                     serde_json::from_str(&data)?;
-                fields.insert("repeat".into(), saved.repeat.into());
+                saved.update_fields(&mut fields);
                 put_fields(conn, edit.id, &serde_json::to_string(&fields)?)?;
             }
         }
@@ -343,6 +351,46 @@ fn remove_pending(conn: &mut SqliteConnection, edit: &Edit) -> diesel::QueryResu
     .bind::<Nullable<Text>, _>(edit.patch.as_deref())
     .execute(conn)?
         == 1)
+}
+
+pub fn cache_conflict(edit: &Edit, fields: &Map<String, Value>) -> AppResult<()> {
+    cache_conflict_on(&mut connection()?, edit, fields)
+}
+
+fn cache_conflict_on(
+    conn: &mut SqliteConnection,
+    edit: &Edit,
+    fields: &Map<String, Value>,
+) -> AppResult<()> {
+    conn.transaction(|conn| {
+        // A failed refresh never applies the snapshot. Keep only the conflicting
+        // counterpart so the editor can show and validate the pending dates.
+        let current = diesel::sql_query(
+            "SELECT * FROM pending_progress WHERE user_id = ? AND id = ?
+            AND EXISTS (SELECT 1 FROM settings WHERE key = 'library_owner' AND value = ?)",
+        )
+        .bind::<BigInt, _>(edit.user_id)
+        .bind::<Integer, _>(edit.id)
+        .bind::<Text, _>(edit.user_id.to_string())
+        .get_result::<Edit>(conn)
+        .optional()?;
+        if current.as_ref() != Some(edit) {
+            return Ok(());
+        }
+        if let Some(data) = editor_data_on(conn, edit.id)? {
+            let mut cached: Map<String, Value> = serde_json::from_str(&data)?;
+            let pending = edit.values()?;
+            for key in ["startedAt", "completedAt"] {
+                if !pending.contains_key(key)
+                    && let Some(date) = fields.get(key)
+                {
+                    cached.insert(key.into(), date.clone());
+                }
+            }
+            put_fields(conn, edit.id, &serde_json::to_string(&cached)?)?;
+        }
+        Ok(())
+    })
 }
 
 pub fn editor_data(id: i32) -> AppResult<Option<String>> {
@@ -370,15 +418,89 @@ fn put_fields(conn: &mut SqliteConnection, id: i32, value: &str) -> diesel::Quer
     Ok(())
 }
 
-pub fn save_editor(edit: &Edit, status: &str, fields: &str) -> AppResult<()> {
-    connection()?.transaction::<_, Box<dyn Error + Send + Sync>, _>(|conn| {
+pub fn save_changes(
+    user: i64,
+    entry: &Entry,
+    changes: Map<String, Value>,
+) -> AppResult<(Edit, String)> {
+    let conn = &mut connection()?;
+    let local =
+        diesel::sql_query("SELECT date('now','localtime') AS value").get_result::<Setting>(conn)?;
+    let today = crate::progress::date_input(&local.value)?;
+    save_changes_on(conn, user, entry, changes, &today)
+}
+
+fn save_changes_on(
+    conn: &mut SqliteConnection,
+    user: i64,
+    entry: &Entry,
+    mut changes: Map<String, Value>,
+    today: &Value,
+) -> AppResult<(Edit, String)> {
+    conn.transaction(|conn| {
+        let mut fields = editor_data_on(conn, entry.id)?
+            .map(|s| serde_json::from_str::<Map<String, Value>>(&s))
+            .transpose()?;
+        let previous =
+            diesel::sql_query("SELECT * FROM pending_progress WHERE user_id = ? AND id = ?")
+                .bind::<BigInt, _>(user)
+                .bind::<Integer, _>(entry.id)
+                .get_result::<Edit>(conn)
+                .optional()?;
+        let current = diesel::sql_query("SELECT id,status,progress FROM entries WHERE id = ?")
+            .bind::<Integer, _>(entry.id)
+            .get_result::<State>(conn)?;
+        let progress = changes
+            .get("progress")
+            .map(|n| serde_json::from_value(n.clone()))
+            .transpose()?
+            .unwrap_or(current.progress);
+        // A pending clear looks like an empty date in the editor cache.
+        let pending = previous.as_ref().map(Edit::values).transpose()?;
+        if let Some(old) = &pending {
+            for key in ["startedAt", "completedAt"] {
+                if let Some(value) = old.get(key) {
+                    changes.entry(key).or_insert_with(|| value.clone());
+                }
+            }
+        }
+        let empty = Map::new();
+        let cached = fields.as_ref().unwrap_or(&empty);
+        crate::progress::advance(
+            &current,
+            progress,
+            entry.episodes,
+            cached,
+            &mut changes,
+            today,
+        )?;
+        crate::progress::validate_dates(cached, &changes)?;
+        let status = changes
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or(&current.status)
+            .to_owned();
+        let mut edit = Edit {
+            user_id: user,
+            id: entry.id,
+            progress,
+            patch: Some(serde_json::to_string(&changes)?),
+        };
+        if let Some(pending) = pending {
+            edit.merge(pending)?;
+        }
         queue_on(conn, edit.clone())?;
         diesel::sql_query("UPDATE entries SET status = ? WHERE id = ?")
-            .bind::<Text, _>(status)
+            .bind::<Text, _>(&status)
             .bind::<Integer, _>(edit.id)
             .execute(conn)?;
-        put_fields(conn, edit.id, fields)?;
-        Ok(())
+        if let Some(fields) = &mut fields {
+            changes.remove("status");
+            changes.remove("progress");
+            fields.extend(changes);
+            put_fields(conn, edit.id, &serde_json::to_string(fields)?)?;
+        }
+        Ok((edit, status))
     })
 }
 
@@ -402,6 +524,7 @@ pub fn forget(user: i64, id: i32) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn catalog_insert_is_scoped_and_preserves_sync_state_and_edits() {
@@ -474,6 +597,390 @@ mod tests {
     }
 
     #[test]
+    fn progress_transitions_only_fill_known_empty_dates() {
+        let today = json!({"year":2026,"month":12,"day":27});
+        let full = json!({"year":2025,"month":1,"day":12});
+        let partial = json!({"year":2025,"month":null,"day":null});
+        let future = json!({"year":2027,"month":1,"day":1});
+        let empty = json!({"year":null,"month":null,"day":null});
+        let blank = json!({"startedAt":empty,"completedAt":empty});
+        let complete = json!({"progress":12,"status":"COMPLETED"});
+        let start = json!({"progress":1,"status":"CURRENT","startedAt":today});
+        let check = |status: &str, old, total, fields: &Value, changes, expected: &Value| {
+            let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+            conn.run_pending_migrations(MIGRATIONS).unwrap();
+            apply_to(conn, 7, &Changes::default()).unwrap();
+            let entry = Entry {
+                id: 1,
+                title: "A".into(),
+                status: status.into(),
+                progress: old,
+                episodes: total,
+                cover_url: None,
+                cover_data: None,
+                details: "{}".into(),
+            };
+            put_entry(conn, &entry).unwrap();
+            if !fields.is_null() {
+                put_fields(conn, 1, &fields.to_string()).unwrap();
+            }
+            let (edit, _) = save_changes_on(
+                conn,
+                7,
+                &entry,
+                serde_json::from_value(changes).unwrap(),
+                &today,
+            )
+            .unwrap();
+            assert_eq!(
+                &Value::Object(edit.values().unwrap()),
+                expected,
+                "{entry:?}"
+            );
+            if fields.is_null() {
+                assert!(editor_data_on(conn, 1).unwrap().is_none());
+            }
+        };
+        for total in [Some(12), None] {
+            check("PLANNING", 0, total, &blank, json!({"progress":1}), &start);
+        }
+        let finish = json!({"progress":12,"status":"COMPLETED","completedAt":today});
+        check(
+            "CURRENT",
+            11,
+            Some(12),
+            &json!({"startedAt":full,"completedAt":empty}),
+            json!({"progress":12}),
+            &finish,
+        );
+        for fields in [
+            json!({"startedAt":future,"completedAt":empty}),
+            json!({"startedAt":partial,"completedAt":full}),
+            json!({"startedAt":full,"completedAt":partial}),
+            json!({"completedAt":empty}),
+            Value::Null,
+        ] {
+            check(
+                "CURRENT",
+                11,
+                Some(12),
+                &fields,
+                json!({"progress":12}),
+                &complete,
+            );
+        }
+        for (status, old, new) in [
+            ("CURRENT", 3, 4),
+            ("PAUSED", 11, 12),
+            ("DROPPED", 0, 1),
+            ("COMPLETED", 12, 0),
+            ("REPEATING", 0, 1),
+        ] {
+            let change = json!({"progress":new});
+            check(status, old, Some(12), &blank, change.clone(), &change);
+        }
+        check(
+            "REPEATING",
+            11,
+            Some(12),
+            &json!({"repeat":1001}),
+            json!({"progress":12}),
+            &json!({"progress":12,"status":"COMPLETED","repeat":1001}),
+        );
+        let rewatch = json!({"repeat":2,"startedAt":full,"completedAt":full});
+        check(
+            "REPEATING",
+            11,
+            Some(12),
+            &rewatch,
+            json!({"progress":12}),
+            &json!({"progress":12,"status":"COMPLETED","repeat":3}),
+        );
+        let paused = json!({"progress":1,"status":"PAUSED"});
+        check("PLANNING", 0, Some(1), &blank, paused.clone(), &paused);
+        check(
+            "PLANNING",
+            0,
+            Some(1),
+            &blank,
+            json!({"progress":1,"startedAt":future}),
+            &json!({"progress":1,"status":"COMPLETED","startedAt":future}),
+        );
+        check(
+            "CURRENT",
+            11,
+            Some(12),
+            &blank,
+            json!({"progress":12,"completedAt":empty}),
+            &json!({"progress":12,"status":"COMPLETED","completedAt":empty}),
+        );
+    }
+
+    #[test]
+    fn reject_date_edits_that_contradict_a_partial_date() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(conn, 7, &Changes::default()).unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',0,1,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let entry = diesel::sql_query("SELECT * FROM entries")
+            .get_result::<Entry>(conn)
+            .unwrap();
+        put_fields(
+            conn,
+            1,
+            r#"{"startedAt":{"year":2026},"completedAt":{"year":2026}}"#,
+        )
+        .unwrap();
+        let save = |conn: &mut SqliteConnection, values| {
+            save_changes_on(
+                conn,
+                7,
+                &entry,
+                serde_json::from_value(values).unwrap(),
+                &Value::Null,
+            )
+        };
+        assert!(
+            save(
+                conn,
+                json!({"completedAt":{"year":2025,"month":12,"day":31}})
+            )
+            .is_err()
+        );
+        assert!(save(conn, json!({"startedAt":{"year":2027,"month":1,"day":1}})).is_err());
+        save(conn, json!({"notes":"keep"})).unwrap();
+        save(conn, json!({"completedAt":{"year":2026,"month":1,"day":1}})).unwrap();
+    }
+
+    #[test]
+    fn a_later_note_cannot_resubmit_a_rejected_finish_date() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(conn, 4, &Changes::default()).unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (17,'CURRENT','A',5,6,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let entry = diesel::sql_query("SELECT * FROM entries")
+            .get_result::<Entry>(conn)
+            .unwrap();
+        let finish = json!({"year":2026,"month":12,"day":27});
+        let start = json!({"year":2026,"month":12,"day":28});
+        put_fields(
+            conn,
+            17,
+            r#"{"startedAt":null,"completedAt":null,"notes":"original"}"#,
+        )
+        .unwrap();
+        let save = |conn: &mut SqliteConnection, values| {
+            save_changes_on(
+                conn,
+                4,
+                &entry,
+                serde_json::from_value(values).unwrap(),
+                &finish,
+            )
+        };
+        let (pending, _) = save(conn, json!({"progress":6})).unwrap();
+        crate::sync::tests::retry_conflict(pending.clone(), |edit, fields| {
+            cache_conflict_on(conn, edit, fields)
+        });
+        assert!(save(conn, json!({"notes":"later"})).is_err());
+        let cached: Value =
+            serde_json::from_str(&editor_data_on(conn, 17).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            cached,
+            json!({"startedAt":start,"completedAt":finish,"notes":"original"})
+        );
+        let (fixed, _) = save(conn, json!({"completedAt":start,"notes":"later"})).unwrap();
+        assert_eq!(fixed.values().unwrap()["completedAt"], start);
+        assert_eq!(fixed.values().unwrap()["notes"], "later");
+        let remote = serde_json::from_value(json!({"startedAt":finish})).unwrap();
+        cache_conflict_on(conn, &pending, &remote).unwrap();
+        apply_to(conn, 5, &Changes::default()).unwrap();
+        cache_conflict_on(conn, &fixed, &remote).unwrap();
+        let cached: Value =
+            serde_json::from_str(&editor_data_on(conn, 17).unwrap().unwrap()).unwrap();
+        assert_eq!(cached["startedAt"], start);
+    }
+
+    #[test]
+    fn rewatch_needs_a_known_count_or_an_explicit_choice() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        apply_to(conn, 7, &Changes::default()).unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'REPEATING','A',0,1,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let entry = diesel::sql_query("SELECT * FROM entries")
+            .get_result::<Entry>(conn)
+            .unwrap();
+        let finish = |conn: &mut SqliteConnection, values| {
+            save_changes_on(
+                conn,
+                7,
+                &entry,
+                serde_json::from_value(values).unwrap(),
+                &Value::Null,
+            )
+        };
+        assert!(
+            finish(conn, json!({"progress":1}))
+                .unwrap_err()
+                .to_string()
+                .contains("Sync list")
+        );
+        put_fields(conn, 1, r#"{"repeat":1000}"#).unwrap();
+        let (edit, status) = finish(conn, json!({"progress":1})).unwrap();
+        assert_eq!(status, "COMPLETED");
+        assert_eq!(edit.values().unwrap()["repeat"], 1000);
+    }
+
+    #[test]
+    fn later_progress_preserves_pending_clear_and_original_local_day() {
+        let conn = &mut SqliteConnection::establish(":memory:").unwrap();
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        let empty = json!({"year":null,"month":null,"day":null});
+        let first = json!({"year":2026,"month":12,"day":27});
+        let next = json!({"year":2026,"month":12,"day":28});
+        let fields = json!({"startedAt":empty,"completedAt":first});
+        apply_to(
+            conn,
+            7,
+            &Changes {
+                fields: vec![(1, fields.to_string())],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'PLANNING','A',0,2,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let series = diesel::sql_query("SELECT * FROM entries")
+            .get_result::<Entry>(conn)
+            .unwrap();
+        let (initial, _) = save_changes_on(
+            conn,
+            7,
+            &series,
+            serde_json::from_value(json!({"progress":1,"completedAt":empty})).unwrap(),
+            &first,
+        )
+        .unwrap();
+        let (last, status) = save_changes_on(
+            conn,
+            7,
+            &series,
+            serde_json::from_value(json!({"progress":2})).unwrap(),
+            &next,
+        )
+        .unwrap();
+        assert_eq!(status, "COMPLETED");
+        assert!(!acknowledge_on(conn, &initial, None).unwrap());
+        assert_eq!(
+            Value::Object(last.values().unwrap()),
+            json!({"progress":2,"status":"COMPLETED","startedAt":first,"completedAt":empty})
+        );
+        let (note, status) = save_changes_on(
+            conn,
+            7,
+            &series,
+            serde_json::from_value(json!({"notes":"late"})).unwrap(),
+            &next,
+        )
+        .unwrap();
+        assert_eq!(status, "COMPLETED");
+        assert_eq!(note.progress, 2);
+    }
+
+    #[test]
+    fn planned_movie_moves_to_completed_with_both_dates_before_upload() {
+        let path = std::env::temp_dir().join(format!(
+            "anitrack-movie-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::File::create_new(&path).unwrap();
+        let open = || SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+        let mut database = open();
+        let conn = &mut database;
+        conn.run_pending_migrations(MIGRATIONS).unwrap();
+        let empty = json!({"year":null,"month":null,"day":null});
+        let fields = json!({"notes":"keep","startedAt":empty,"completedAt":empty});
+        apply_to(
+            conn,
+            7,
+            &Changes {
+                fields: vec![(1, fields.to_string())],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        diesel::sql_query("INSERT INTO entries VALUES (1,'PLANNING','A',0,1,NULL,NULL,'{}')")
+            .execute(conn)
+            .unwrap();
+        let entry = || diesel::sql_query("SELECT * FROM entries");
+        let movie = entry().get_result::<Entry>(conn).unwrap();
+        let today = json!({"year":2026,"month":12,"day":27});
+        let (edit, status) = save_changes_on(
+            conn,
+            7,
+            &movie,
+            serde_json::from_value(json!({"progress":1})).unwrap(),
+            &today,
+        )
+        .unwrap();
+        assert_eq!(status, "COMPLETED");
+        assert_eq!(entry().get_result::<Entry>(conn).unwrap().status, status);
+        drop(database);
+        let mut reopened = open();
+        let conn = &mut reopened;
+        assert_eq!(
+            entry().get_result::<Entry>(conn).unwrap().status,
+            "COMPLETED"
+        );
+        let queued = diesel::sql_query("SELECT * FROM pending_progress")
+            .get_result::<Edit>(conn)
+            .unwrap();
+        assert_eq!(queued, edit);
+        assert_eq!(
+            serde_json::Value::Object(queued.values().unwrap()),
+            json!({"progress":1,"status":"COMPLETED","startedAt":today,"completedAt":today})
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&editor_data_on(conn, 1).unwrap().unwrap())
+                .unwrap(),
+            json!({"notes":"keep","startedAt":today,"completedAt":today})
+        );
+        crate::sync::tests::retry_movie(queued, |sent, result| {
+            assert!(acknowledge_on(conn, sent, result)?);
+            Ok(())
+        });
+        assert_eq!(
+            entry().get_result::<Entry>(conn).unwrap().status,
+            "COMPLETED"
+        );
+        let after: Value =
+            serde_json::from_str(&editor_data_on(conn, 1).unwrap().unwrap()).unwrap();
+        assert_eq!(
+            after,
+            json!({"notes":"keep","startedAt":today,"completedAt":today,"repeat":0})
+        );
+        assert!(
+            diesel::sql_query("SELECT * FROM pending_progress")
+                .load::<Edit>(conn)
+                .unwrap()
+                .is_empty()
+        );
+        drop(reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn first_watch_completion_is_atomic_with_the_pending_edit() {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
@@ -499,6 +1006,8 @@ mod tests {
         let saved = ProgressResult {
             status: "COMPLETED".into(),
             repeat: 0,
+            started_at: Value::Null,
+            completed_at: Value::Null,
         };
         diesel::sql_query(
             "CREATE TRIGGER fail BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'fail'); END",
@@ -518,7 +1027,7 @@ mod tests {
         assert_eq!(entry.progress, 12);
         assert_eq!(
             editor_data_on(conn, 1).unwrap().as_deref(),
-            Some(r#"{"notes":null,"repeat":0}"#)
+            Some(r#"{"completedAt":null,"notes":null,"repeat":0,"startedAt":null}"#)
         );
     }
 
@@ -548,6 +1057,8 @@ mod tests {
         let saved = ProgressResult {
             status: "COMPLETED".into(),
             repeat: 3,
+            started_at: Value::Null,
+            completed_at: json!({"year":2026,"month":12,"day":26}),
         };
         assert!(!acknowledge_on(conn, &old, Some(&saved)).unwrap());
         assert_eq!(
@@ -573,7 +1084,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&fields.value).unwrap(),
-            serde_json::json!({"notes":"First watch","repeat":3})
+            serde_json::json!({"notes":"First watch","repeat":3,"startedAt":null,"completedAt":{"year":2026,"month":12,"day":26}})
         );
         assert!(
             diesel::sql_query("SELECT * FROM pending_progress")
@@ -650,6 +1161,8 @@ mod tests {
         let current = ProgressResult {
             status: "CURRENT".into(),
             repeat: 0,
+            started_at: Value::Null,
+            completed_at: Value::Null,
         };
         assert!(acknowledge_on(conn, &latest, Some(&current)).unwrap());
         // A legacy library must still fetch its missing editor data on first open.

@@ -349,7 +349,7 @@ fn mutation(edit: &storage::Edit) -> AppResult<Value> {
     }
     variables.insert("id".into(), json!(edit.id));
     let query = format!(
-        "mutation ({defs}) {{ SaveMediaListEntry({args}) {{ id userId progress status repeat }} }}"
+        "mutation ({defs}) {{ SaveMediaListEntry({args}) {{ id userId progress status repeat startedAt {{ year month day }} completedAt {{ year month day }} }} }}"
     );
     Ok(json!({"query":query,"variables":variables}))
 }
@@ -404,6 +404,7 @@ async fn retry_edits(
     api: &mut Api<'_>,
     records: &mut HashMap<i32, Record>,
     edits: Vec<storage::Edit>,
+    conflict: impl FnOnce(&storage::Edit, &serde_json::Map<String, Value>) -> AppResult<()>,
     mut confirm: impl FnMut(&storage::Edit, Option<&storage::ProgressResult>) -> AppResult<()>,
 ) -> AppResult<()> {
     for edit in edits {
@@ -411,9 +412,19 @@ async fn retry_edits(
             // Never recreate an entry removed on AniList.
             continue;
         };
-        let saved = if edit.patch.is_some() || record.progress != edit.progress {
+        let values = edit.values()?;
+        let matches = values.iter().all(|(key, value)| match key.as_str() {
+            "progress" => record.progress == edit.progress,
+            "status" => value == &record.status,
+            _ => record.fields.get(key) == Some(value),
+        });
+        let saved = if !matches {
+            if crate::progress::validate_dates(&record.fields, &values).is_err() {
+                conflict(&edit, &record.fields)?;
+                return Err("Dates conflict with AniList. Correct the pending entry’s dates in the editor, or on AniList if this account is not cached, then select Sync list again.".into());
+            }
             let saved = upload(api, &edit).await?;
-            for (key, value) in edit.values()? {
+            for (key, value) in values {
                 match key.as_str() {
                     "progress" => record.progress = edit.progress,
                     "status" => record.status = serde_json::from_value(value)?,
@@ -424,16 +435,28 @@ async fn retry_edits(
             }
             if let Some(saved) = &saved {
                 record.status.clone_from(&saved.status);
-                record.fields.insert("repeat".into(), saved.repeat.into());
+                saved.update_fields(&mut record.fields);
             }
             saved
-        } else {
+        } else if values.contains_key("progress") {
             Some(storage::ProgressResult {
                 status: record.status.clone(),
+                started_at: record
+                    .fields
+                    .get("startedAt")
+                    .cloned()
+                    .ok_or("Missing start date")?,
+                completed_at: record
+                    .fields
+                    .get("completedAt")
+                    .cloned()
+                    .ok_or("Missing finish date")?,
                 repeat: serde_json::from_value(
                     record.fields.get("repeat").cloned().unwrap_or_default(),
                 )?,
             })
+        } else {
+            None
         };
         confirm(&edit, saved.as_ref())?;
     }
@@ -480,6 +503,7 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
         &mut api,
         &mut records,
         storage::pending(user_id)?,
+        storage::cache_conflict,
         |edit, saved| {
             if !storage::acknowledge(edit, saved.filter(|_| same_library))? {
                 return Err("Pending edit changed during sync".into());
@@ -709,7 +733,7 @@ fn entry_from_media(record: &Record, item: &Value) -> AppResult<Entry> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
@@ -764,31 +788,160 @@ mod tests {
         );
     }
 
+    fn no_conflict(_: &storage::Edit, _: &serde_json::Map<String, Value>) -> AppResult<()> {
+        panic!("unexpected conflict")
+    }
+
+    pub(crate) fn retry_conflict(
+        edit: storage::Edit,
+        conflict: impl FnOnce(&storage::Edit, &serde_json::Map<String, Value>) -> AppResult<()>,
+    ) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let mut api = Api {
+                    endpoint: "http://127.0.0.1:0",
+                    client: &client,
+                    token: "",
+                    next: Instant::now(),
+                    report: &mut |_| {},
+                };
+                let mut records = HashMap::from([(
+                    17,
+                    Record {
+                        id: 17,
+                        media_id: 93,
+                        status: "CURRENT".into(),
+                        progress: 5,
+                        fields: serde_json::from_value(
+                            json!({"startedAt":{"year":2026,"month":12,"day":28}}),
+                        )
+                        .unwrap(),
+                    },
+                )]);
+                let error = retry_edits(&mut api, &mut records, vec![edit], conflict, |_, _| {
+                    panic!("must remain pending")
+                })
+                .await
+                .unwrap_err();
+                assert!(error.to_string().contains("pending"));
+                assert_eq!(records[&17].progress, 5);
+            });
+    }
+
     #[test]
     fn retried_progress_applies_anilist_completion_and_rewatch_count() {
+        // A legacy progress-only edit can still be completed by AniList.
+        retry_completion(None, json!({"id":17,"progress":6}));
+        retry_completion(
+            Some(json!({"progress":6,"status":"COMPLETED","repeat":3})),
+            json!({"id":17,"progress":6,"status":"COMPLETED","repeat":3}),
+        );
+        retry_completion(
+            Some(
+                json!({"progress":6,"status":"COMPLETED","completedAt":{"year":2026,"month":12,"day":26}}),
+            ),
+            json!({"id":17,"progress":6,"status":"COMPLETED","completedAt":{"year":2026,"month":12,"day":26}}),
+        );
+    }
+
+    fn read_request(socket: &std::net::TcpStream) -> Value {
+        let mut reader = BufReader::new(socket);
+        let mut size = 0;
+        for line in reader.by_ref().lines() {
+            let line = line.unwrap().to_lowercase();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(len) = line.strip_prefix("content-length: ") {
+                size = len.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; size];
+        reader.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    pub(crate) fn retry_movie(
+        edit: storage::Edit,
+        confirm: impl FnMut(&storage::Edit, Option<&storage::ProgressResult>) -> AppResult<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&socket);
+            let day = json!({"year":2026,"month":12,"day":27});
+            assert_eq!(
+                request["variables"],
+                json!({"id":1,"progress":1,"status":"COMPLETED","startedAt":day,"completedAt":day})
+            );
+            // Only apply fields actually supplied to the mutation.
+            let mut saved = json!({"id":1,"userId":7,"progress":0,"status":"PLANNING","repeat":0,"startedAt":null,"completedAt":null});
+            let query = request["query"].as_str().unwrap();
+            for key in ["progress", "status", "startedAt", "completedAt"] {
+                if query.contains(&format!("{key}: ${key}")) {
+                    saved[key] = request["variables"][key].clone();
+                }
+            }
+            let result = json!({"data":{"SaveMediaListEntry":saved}});
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{result}"
+            )
+            .unwrap();
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let mut api = Api {
+                    endpoint: &endpoint,
+                    client: &client,
+                    token: "",
+                    next: Instant::now(),
+                    report: &mut |_| {},
+                };
+                let mut records = HashMap::from([(
+                    1,
+                    Record {
+                        id: 1,
+                        media_id: 93,
+                        status: "PLANNING".into(),
+                        progress: 0,
+                        fields: Default::default(),
+                    },
+                )]);
+                retry_edits(&mut api, &mut records, vec![edit], no_conflict, confirm)
+                    .await
+                    .unwrap();
+                assert_eq!(records[&1].status, "COMPLETED");
+            });
+        server.join().unwrap();
+    }
+
+    fn retry_completion(patch: Option<Value>, expected: Value) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             for result in [
                 json!({"errors":[{"message":"unavailable"}]}),
-                json!({"data":{"SaveMediaListEntry":{"id":17,"userId":4,"progress":6,"status":"COMPLETED","repeat":3}}}),
+                json!({"data":{"SaveMediaListEntry":{"id":17,"userId":4,"progress":6,"status":"COMPLETED","repeat":3,"completedAt":{"year":2026,"month":12,"day":26},"startedAt":null}}}),
             ] {
                 let (mut socket, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(&socket);
-                let mut size = 0;
-                for line in reader.by_ref().lines() {
-                    let line = line.unwrap().to_lowercase();
-                    if line.is_empty() {
-                        break;
-                    }
-                    if let Some(len) = line.strip_prefix("content-length: ") {
-                        size = len.parse().unwrap();
-                    }
-                }
-                let mut body = vec![0; size];
-                reader.read_exact(&mut body).unwrap();
-                let request: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(request["variables"], json!({"id":17,"progress":6}));
+                let request = read_request(&socket);
+                assert_eq!(request["variables"], expected);
+                assert!(
+                    request["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("completedAt { year month day }")
+                );
                 assert!(request["query"].as_str().unwrap().contains("status repeat"));
                 write!(
                     socket,
@@ -804,7 +957,7 @@ mod tests {
             .block_on(async {
                 let client = Client::builder().no_proxy().build().unwrap();
                 let edit = storage::Edit {
-                    patch: None,
+                    patch: patch.map(|value| value.to_string()),
                     user_id: 4,
                     id: 17,
                     progress: 6,
@@ -833,22 +986,41 @@ mod tests {
                     Ok(())
                 };
                 assert!(
-                    retry_edits(&mut api, &mut records, vec![edit.clone()], &mut confirm)
-                        .await
-                        .is_err()
+                    retry_edits(
+                        &mut api,
+                        &mut records,
+                        vec![edit.clone()],
+                        no_conflict,
+                        &mut confirm
+                    )
+                    .await
+                    .is_err()
                 );
                 assert_eq!(records[&17].progress, 5);
                 api.next = Instant::now();
-                retry_edits(&mut api, &mut records, vec![edit.clone()], &mut confirm)
-                    .await
-                    .unwrap();
+                retry_edits(
+                    &mut api,
+                    &mut records,
+                    vec![edit.clone()],
+                    no_conflict,
+                    &mut confirm,
+                )
+                .await
+                .unwrap();
                 assert_eq!(records[&17].progress, 6);
                 assert_eq!(records[&17].status, "COMPLETED");
                 assert_eq!(records[&17].fields["repeat"], 3);
+                assert_eq!(records[&17].fields["completedAt"]["day"], 26);
                 // After a lost response, an already matching snapshot needs no network call.
-                retry_edits(&mut api, &mut records, vec![edit], &mut confirm)
-                    .await
-                    .unwrap();
+                retry_edits(
+                    &mut api,
+                    &mut records,
+                    vec![edit],
+                    no_conflict,
+                    &mut confirm,
+                )
+                .await
+                .unwrap();
                 assert_eq!(
                     confirmed,
                     [(17, "COMPLETED".into(), 3), (17, "COMPLETED".into(), 3)]
