@@ -4,9 +4,36 @@ A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your las
 
 ![Completed tab with cached covers and episode counts](docs/previews/library.png)
 
+## Install and update on macOS with Homebrew
+
+Install the cask to put AniTrack in Applications. Homebrew selects the
+Apple silicon or Intel package and links the `anitrack` command.
+
+```sh
+brew install --cask 4ndrs/apps/anitrack
+anitrack --version
+```
+
+The app is ad hoc signed. Keep quarantine enabled and stop if macOS blocks launch.
+
+To update the cask, quit AniTrack, then run these commands.
+
+```sh
+brew update
+brew upgrade --cask 4ndrs/apps/anitrack
+anitrack --version
+```
+
+For a local build launched from the terminal, install the source formula with
+`brew install --formula --build-from-source 4ndrs/apps/anitrack`. Quit AniTrack
+before upgrading, then run `brew update`,
+`brew upgrade --formula --build-from-source 4ndrs/apps/anitrack`, and
+`anitrack --version`. See the [Homebrew tap](https://github.com/4ndrs/homebrew-apps#readme)
+for switching between packages or moving from a manually installed copy.
+
 See [Install and release AniTrack](docs/releases.md) for Linux AppImage, macOS DMG, Gentoo source builds and GitHub Actions.
 
-## Run
+## Run from source for development
 
 Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and `dx serve --desktop`. Re-run `npm run css` after changing Tailwind classes or styles. Linux also needs the system libraries listed in the Dioxus desktop documentation, including WebKitGTK and GTK development packages, plus a running Secret Service provider for storing the access token.
 
