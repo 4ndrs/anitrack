@@ -625,7 +625,7 @@ fn App() -> Element {
                         }
                     }
                 }
-                div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", if visible.len() == 1 { "1 title" } else { "{visible.len()} titles" } } }
+                div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", r#type: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", if visible.len() == 1 { "1 title" } else { "{visible.len()} titles" } } }
                 if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
                     div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, show_details, open_editor, editor_locked: locked || sending()>0 } } }
                     if visible.len() > limit() {

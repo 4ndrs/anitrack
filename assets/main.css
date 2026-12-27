@@ -359,6 +359,9 @@ h1 {
   font-weight: 700;
   margin-bottom: 10px;
 }
+.toolbar input {
+  color-scheme: dark;
+}
 .toolbar input,.connect-row input {
   border: 0;
   outline: 0;

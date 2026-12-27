@@ -40,9 +40,9 @@ The token is stored in the OS credential store. The SQLite database is stored in
 Select **Find anime** beside My list, enter a title, and press Enter. Search
 covers the AniList anime catalog and requires an internet connection. Select
 a result to preview it. The Search field above your own cards still filters
-the current tab offline.
+the current tab offline. Click the × in the field to clear your search.
 
-![Local search for Fate in the Completed tab](docs/previews/search.png)
+![Completed tab filtered by “lantern” with a clear button in Search](docs/previews/search.png)
 
 After connecting and syncing your account, choose a status (Planning by
 default) and select **Add to list**. AniTrack waits for AniList to confirm
@@ -92,9 +92,9 @@ A one-episode movie goes straight from **Planning** to **Completed**.
 
 When an episode button or an editor save changes a title’s status, AniTrack
 opens the new tab and fills **Search** with that title, even offline.
-Clear **Search** to see the whole tab again.
+Click the × in **Search** to see the whole tab again.
 
-![Completed tab filtered to Lanterns of the Tide with 1/1 episode watched](docs/previews/progress-completed.png)
+![Completed tab showing Lanterns of the Tide at 1/1 episode with a clear button beside the title in Search](docs/previews/progress-completed.png)
 
 AniTrack fills empty start and finish dates with the local day you recorded
 the first and last episodes, including offline. It leaves existing and
