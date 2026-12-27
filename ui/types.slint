@@ -87,6 +87,7 @@ export global App {
     callback sync-list();
     callback connect-account();
     callback authorize();
+    pure callback valid-number(string, bool) -> bool;
     callback developer-settings();
     callback previous();
     callback more();

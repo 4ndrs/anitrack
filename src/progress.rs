@@ -102,7 +102,7 @@ pub fn date_input(s: &str) -> AppResult<Value> {
     if s.is_empty() {
         return Ok(json!({"year":null,"month":null,"day":null}));
     }
-    // Slint text fields don't perform the calendar validation of a native date picker.
+    // Keep the ISO date contract at the point where drafts become AniList fields.
     use chrono::{Datelike, NaiveDate};
     let date = s
         .parse::<NaiveDate>()
@@ -114,7 +114,7 @@ pub fn date_input(s: &str) -> AppResult<Value> {
 }
 
 #[test]
-fn typed_dates_require_a_real_calendar_day() {
+fn iso_dates_require_a_real_calendar_day() {
     for bad in [
         "0000-01-01",
         "2025-02-29",

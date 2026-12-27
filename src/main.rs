@@ -1,3 +1,4 @@
+mod calendar;
 mod catalog;
 mod controller;
 mod covers;
@@ -95,8 +96,10 @@ fn build(
 ) -> Result<(AppWindow, Rc<RefCell<Session>>), slint::PlatformError> {
     let ui = AppWindow::new()?;
     frame::connect(&ui);
+    calendar::connect(&ui);
     let app = ui.global::<App>();
     app.set_version(VERSION.into());
+    app.on_valid_number(|text, decimal| editor::valid_number(&text, decimal));
     app.set_tabs(TABS.map(|t| t.1.into()).into());
     controller.init(&app);
     let session = Rc::new(RefCell::new(controller));

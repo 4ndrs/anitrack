@@ -7,6 +7,16 @@ use crate::{
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
+// Check the whole proposed edit, including paste. Empty fields and a trailing
+// decimal separator must remain editable. Draft::changes checks the final range.
+pub fn valid_number(text: &str, decimal: bool) -> bool {
+    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    match text.split_once(['.', ',']) {
+        Some((whole, tenths)) => decimal && digits(whole) && tenths.len() <= 1 && digits(tenths),
+        None => digits(text),
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct Draft {
     status: String,
@@ -19,12 +29,10 @@ struct Draft {
 }
 
 fn date_string(date: &Value) -> String {
-    ["year", "month", "day"]
-        .into_iter()
-        .map(|k| date[k].as_u64().map(|n| format!("{n:02}")))
-        .collect::<Option<Vec<_>>>()
-        .map(|v| v.join("-"))
-        .unwrap_or_default()
+    match ["year", "month", "day"].map(|key| date[key].as_u64()) {
+        [Some(year), Some(month), Some(day)] => format!("{year:04}-{month:02}-{day:02}"),
+        _ => String::new(),
+    }
 }
 
 impl Draft {
@@ -239,6 +247,20 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_edits_accept_only_digits_and_optional_tenths() {
+        for text in ["", "0", "0123", "1000"] {
+            assert!(valid_number(text, false) && valid_number(text, true));
+        }
+        for text in [".", ",", "9.", "9.5", "9,5", "10.0"] {
+            assert!(valid_number(text, true) && !valid_number(text, false));
+        }
+        for text in ["1e1", "-1", "+3", "5 ", "NaN", "8.00", "1.2,3", "1\n2"] {
+            assert!(!valid_number(text, false) && !valid_number(text, true));
+        }
+    }
+
     fn draft() -> Draft {
         Draft {
             status: "CURRENT".into(),
@@ -371,6 +393,10 @@ mod tests {
             json!({"year":2026,"month":12,"day":15})
         );
         assert_eq!(date_string(&values["completedAt"]), d.finish);
+        assert_eq!(
+            date_string(&date_input("0999-12-31").unwrap()),
+            "0999-12-31"
+        );
         assert_eq!(
             date_input("").unwrap(),
             json!({"year":null,"month":null,"day":null})

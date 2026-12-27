@@ -246,14 +246,24 @@ cached, correct the date on AniList. Then select **Sync list** again.
 ## Entry editor
 
 Hover over a cover or tab to its pencil button. Open the editor to change
-status, episode progress, score (0–10 in tenths), start and finish dates
-(YYYY-MM-DD), total rewatches and multiline notes. Increasing progress follows the same rules as the episode controls.
-Your explicit status, date and rewatch choices take precedence, including
-dates you clear. **Save** queues the changes. **Cancel** asks for confirmation
-if you made changes. Select **Keep editing** to return to the same draft,
-or **Discard changes** to close the editor and keep the saved entry.
+status, episode progress, score (0–10 in tenths), start and finish dates,
+total rewatches and multiline notes. Type values into the number fields
+or use the small arrows beside each value. Increasing progress follows
+the same rules as the episode controls.
 
 ![Entry editor showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
+
+Open **Start date** or **Finish date**, pick a day, then select **Set date**.
+**Today** selects the current day. Use the arrow keys to move by day or week,
+then press Enter to set the date. Select **Cancel** or press Escape to close
+the calendar without applying the selection. Use the × beside a date to clear it.
+
+![Entry editor calendar with a day selected and the Set date button visible](docs/previews/date-picker.png)
+
+Your explicit status, date and rewatch choices take precedence, including
+dates you clear. **Save** queues the changes. **Cancel** in the editor asks
+for confirmation if you made changes. Select **Keep editing** to return to
+the same draft, or **Discard changes** to close the editor and keep the saved entry.
 
 Sync once to cache all existing notes and other personal fields for offline
 editing. Before that first sync, opening an entry fetches its missing fields

@@ -1,5 +1,5 @@
 import { App } from "types.slint";
-import { Action, Eyebrow, Press, Field, Page } from "controls.slint";
+import { Action, Eyebrow, Press, Field, NumericField, Page } from "controls.slint";
 
 component Copy inherits Text {
     width: 100%;
@@ -115,13 +115,13 @@ component Connect inherits Rectangle {
         text: "https://anilist.co/api/v2/oauth/pin";
         enabled: root.active;
     }
-    id := Field {
+    id := NumericField {
         x: 0px;
         y: intro.y + intro.height + 128px;
         width: authorize.x - 10px;
         label: "AniList client ID";
         placeholder: self.label;
-        value <=> App.client-id;
+        number <=> App.client-id;
         enabled: root.active;
         accepted => { if authorize.enabled { App.authorize(); } }
     }

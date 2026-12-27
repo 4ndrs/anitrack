@@ -1,12 +1,12 @@
 //! Offscreen interaction tests and optional captures of the fictional demo library.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
     ComponentHandle, LogicalPosition, Model, ModelExt, PhysicalSize, Rgb8Pixel, SharedString,
 };
@@ -17,13 +17,13 @@ const DESKTOP: PhysicalSize = PhysicalSize::new(1280, 800);
 const NARROW: PhysicalSize = PhysicalSize::new(560, 800);
 const LONG_TITLE: &str = "Paper Train 0001 and the Station Beyond the Mountain Where Every Letter Finds Its Way Home Before the First Snow";
 // Targets are in logical pixels relative to the 1280 × 800 content area.
-const WATCHING: (f32, f32) = (80., 304.);
-const COMPLETED: (f32, f32) = (194., 304.);
-const SEARCH: (f32, f32) = (140., 427.);
-const CLEAR_SEARCH: (f32, f32) = (326., 427.);
-const COVER: (f32, f32) = (135., 605.);
-const EDIT: (f32, f32) = (75., 521.);
-const INCREMENT: (f32, f32) = (159., 691.);
+const WATCHING: (f32, f32) = (80., 220.);
+const COMPLETED: (f32, f32) = (194., 220.);
+const SEARCH: (f32, f32) = (140., 343.);
+const CLEAR_SEARCH: (f32, f32) = (326., 343.);
+const COVER: (f32, f32) = (135., 521.);
+const EDIT: (f32, f32) = (75., 437.);
+const INCREMENT: (f32, f32) = (159., 607.);
 const SCROLL_AREA: (f32, f32) = (740., 650.);
 const SCROLLBAR_END: (f32, f32) = (
     if cfg!(target_os = "linux") {
@@ -39,7 +39,7 @@ const EDITOR_NOTES: (f32, f32) = (360., 510.);
 const KEEP_EDITING: (f32, f32) = (614., 438.);
 const DISCARD: (f32, f32) = (756., 438.);
 const SAVE: (f32, f32) = (944., 678.);
-const FIND: (f32, f32) = (1160., 189.);
+const FIND: (f32, f32) = (1160., 135.);
 const CATALOG_FIRST_RESULT: (f32, f32) = (286., 250.);
 const CATALOG_ADD: (f32, f32) = (1020., 494.);
 const ACCOUNT: (f32, f32) = (1062., 36.);
@@ -54,6 +54,7 @@ const FINISH_DATE: (f32, f32) = (630., 384.);
 struct OffscreenPlatform {
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
+    clipboard: RefCell<Option<String>>,
 }
 
 impl Platform for OffscreenPlatform {
@@ -64,6 +65,19 @@ impl Platform for OffscreenPlatform {
     fn duration_since_start(&self) -> Duration {
         self.clock.get()
     }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if matches!(clipboard, Clipboard::DefaultClipboard) {
+            self.clipboard.replace(Some(text.to_owned()));
+        }
+    }
+
+    fn clipboard_text(&self, clipboard: Clipboard) -> Option<String> {
+        match clipboard {
+            Clipboard::DefaultClipboard => self.clipboard.borrow().clone(),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn setup_controller_test() -> (Rc<MinimalSoftwareWindow>, Rc<Cell<Duration>>) {
@@ -72,6 +86,7 @@ pub(crate) fn setup_controller_test() -> (Rc<MinimalSoftwareWindow>, Rc<Cell<Dur
     slint::platform::set_platform(Box::new(OffscreenPlatform {
         window: window.clone(),
         clock: clock.clone(),
+        clipboard: RefCell::default(),
     }))
     .expect("install offscreen Slint platform");
 
@@ -234,6 +249,28 @@ impl OffscreenApp {
 }
 
 #[test]
+fn library_notices_keep_the_tabs_and_cards_in_place() {
+    let mut app = OffscreenApp::new();
+    app.settle();
+    let idle = app.region(48..600, 162..188);
+    assert!(idle.iter().all(|pixel| *pixel == idle[0]));
+    let library = app.region(48..760, 192..640);
+
+    app.app().set_sending(true);
+    app.settle();
+    let saving = app.region(48..600, 162..188);
+    assert!(idle != saving);
+    assert!(library == app.region(48..760, 192..640));
+
+    app.app().set_sending(false);
+    app.app().set_pending(1);
+    app.settle();
+    let pending = app.region(48..600, 162..188);
+    assert!(pending != idle && pending != saving);
+    assert!(library == app.region(48..760, 192..640));
+}
+
+#[test]
 fn library_search_progress_and_sticky_tabs() {
     let mut app = OffscreenApp::new();
     app.click(COMPLETED);
@@ -262,11 +299,11 @@ fn library_search_progress_and_sticky_tabs() {
     app.settle();
     assert_eq!(app.app().get_tab(), 0);
 
-    let before_hover = app.region(48..220, 500..708);
+    let before_hover = app.region(48..220, 416..624);
     app.move_to(COVER);
     app.frame(0);
     app.frame(75);
-    let mid_hover = app.region(48..220, 500..708);
+    let mid_hover = app.region(48..220, 416..624);
 
     app.frame(400);
     assert!(
@@ -274,7 +311,7 @@ fn library_search_progress_and_sticky_tabs() {
         "hover should begin before it settles"
     );
     assert!(
-        mid_hover != app.region(48..220, 500..708),
+        mid_hover != app.region(48..220, 416..624),
         "hover should interpolate across frames"
     );
 
@@ -633,6 +670,57 @@ fn catalog_requires_submit_and_only_navigates_on_view_in_list() {
 }
 
 #[test]
+fn numeric_fields_reject_mixed_paste_and_keep_one_decimal_for_scores() {
+    let mut app = OffscreenApp::new();
+    app.click(COMPLETED);
+    app.settle();
+    app.click(EDIT);
+    app.settle();
+
+    // Copy from a free-text field into the synthetic platform clipboard.
+    app.click(EDITOR_NOTES);
+    app.shortcut("a");
+    app.type_text("12x3");
+    app.shortcut("a");
+    app.shortcut("c");
+    for (field, expected) in [((900., 292.), "23"), ((900., 384.), "42")] {
+        app.click(field);
+        app.shortcut("a");
+        app.type_text(&format!("-a{expected}.+"));
+        app.shortcut("a");
+        app.shortcut("v");
+    }
+    assert_eq!(app.app().get_draft_progress(), "23");
+    assert_eq!(app.app().get_draft_repeat(), "42");
+    app.click(EDITOR_SCORE);
+    app.shortcut("a");
+    app.type_text("7.5");
+    app.type_text("6.e-+");
+    assert_eq!(app.app().get_draft_score(), "7.5");
+    app.shortcut("a");
+    app.shortcut("v");
+    assert_eq!(app.app().get_draft_score(), "7.5");
+    app.shortcut("a");
+    app.key(Key::Backspace);
+    assert!(app.app().get_draft_score().is_empty());
+    app.type_text("-8,4");
+    assert_eq!(app.app().get_draft_score(), "8.4");
+    app.click(EDITOR_NOTES);
+    app.shortcut("a");
+    app.type_text("9,2");
+    app.shortcut("a");
+    app.shortcut("c");
+    app.click(EDITOR_SCORE);
+    app.shortcut("a");
+    app.shortcut("v");
+    assert_eq!(app.app().get_draft_score(), "9.2");
+    app.click((729., 286.));
+    assert_eq!(app.app().get_draft_score(), "9.3");
+    app.click((729., 297.));
+    assert_eq!(app.app().get_draft_score(), "9.2");
+}
+
+#[test]
 fn account_options_and_cancellation() {
     let mut app = OffscreenApp::new();
     app.click(COMPLETED);
@@ -647,10 +735,13 @@ fn account_options_and_cancellation() {
     app.settle();
     assert!(app.app().get_switching());
     app.capture("connect");
-    app.type_text("invalid");
+    app.type_text("invalid-+.");
+    assert!(app.app().get_client_id().is_empty());
     app.key(Key::Return);
     app.settle();
     assert!(app.app().get_error().contains("numeric"));
+    app.type_text("1a2.3");
+    assert_eq!(app.app().get_client_id(), "123");
     app.key(Key::Escape);
     app.settle();
     assert!(app.app().get_panel().is_empty());
@@ -727,28 +818,105 @@ fn local_edits_stay_available_when_online_actions_are_disabled() {
     assert_eq!(app.app().get_draft_notes(), "Finish on Friday");
 }
 
+fn open_completed_editor(app: &mut OffscreenApp) {
+    app.app().invoke_select_tab(1);
+    let id = app.app().get_rows().row_data(0).unwrap().id;
+    app.app().invoke_open("editor".into(), id);
+    app.settle();
+}
+
 #[test]
-fn editor_keeps_invalid_dates_in_the_draft_until_corrected() {
+fn date_picker_applies_only_confirmed_days_and_checks_the_order() {
     let mut app = OffscreenApp::new();
-    app.click(COMPLETED);
-    app.settle();
-    app.click(EDIT);
-    app.settle();
+    open_completed_editor(&mut app);
     app.click(START_DATE);
-    app.shortcut("a");
-    app.type_text("2025-11-07");
+    app.settle();
+    app.capture("date-picker");
+    // September 2025 starts on Monday. Pick Monday 22 and Tuesday 23.
+    app.click((330., 610.));
+    app.settle();
+    assert_eq!(app.app().get_draft_start(), "2025-09-07");
+    app.click((560., 735.));
+    app.settle();
+    assert_eq!(app.app().get_draft_start(), "2025-09-22");
     app.click(SAVE);
     app.settle();
     assert!(app.app().get_error().contains("Finish date"));
-    assert_eq!(app.app().get_draft_start(), "2025-11-07");
     app.click(FINISH_DATE);
-    app.shortcut("a");
-    app.type_text("2025-11-08");
+    app.settle();
+    app.click((611., 610.));
+    app.click((798., 735.));
+    app.settle();
+    assert_eq!(app.app().get_draft_finish(), "2025-09-23");
     app.click(SAVE);
     app.settle();
     assert!(app.app().get_panel().is_empty());
-    app.click(EDIT);
+    open_completed_editor(&mut app);
+    assert_eq!(app.app().get_draft_start(), "2025-09-22");
+    assert_eq!(app.app().get_draft_finish(), "2025-09-23");
+    app.click(START_DATE);
     app.settle();
-    assert_eq!(app.app().get_draft_start(), "2025-11-07");
-    assert_eq!(app.app().get_draft_finish(), "2025-11-08");
+    app.click((446., 441.)); // Next month
+    app.click((580., 441.)); // Next year
+    app.key(Key::Return);
+    app.settle();
+    assert_eq!(app.app().get_draft_start(), "2026-10-22");
+}
+
+#[test]
+fn date_picker_clears_and_cancels_without_filling_blank_or_partial_dates() {
+    let mut app = OffscreenApp::build(|| {
+        let mut entries = fixtures::library();
+        let (_, fields) = entries
+            .iter_mut()
+            .find(|(e, _)| e.status == "COMPLETED")
+            .unwrap();
+        fields["startedAt"] = serde_json::json!({"year":2024,"month":2,"day":null});
+        create_with_fixtures(entries)
+    });
+    open_completed_editor(&mut app);
+    assert!(app.app().get_partial_start());
+    app.click(START_DATE);
+    app.settle();
+    app.key(Key::PageDown);
+    app.key(Key::Escape);
+    app.settle();
+    assert_eq!(app.app().get_panel(), "editor");
+    assert!(app.app().get_draft_start().is_empty());
+    app.click((731., 384.));
+    app.settle();
+    assert!(app.app().get_draft_finish().is_empty());
+    app.click(FINISH_DATE);
+    app.settle();
+    app.click((582., 735.)); // Today
+    app.click((706., 735.)); // Cancel
+    app.settle();
+    assert!(app.app().get_draft_finish().is_empty());
+    app.click(SAVE);
+    app.settle();
+    assert!(app.app().get_panel().is_empty());
+    open_completed_editor(&mut app);
+    assert!(app.app().get_partial_start());
+    assert!(app.app().get_draft_finish().is_empty());
+}
+
+#[test]
+fn date_picker_fits_the_minimum_window_and_supports_the_keyboard() {
+    let mut app = OffscreenApp::new();
+    open_completed_editor(&mut app);
+    app.resize(PhysicalSize::new(480, 480));
+    app.settle();
+    app.click((329., 310.));
+    app.settle();
+    app.key(Key::PageUp);
+    app.key(Key::RightArrow);
+    app.key(Key::Return);
+    app.settle();
+    assert_eq!(app.app().get_draft_start(), "2025-08-08");
+    app.click((104., 396.));
+    app.settle();
+    app.key(Key::DownArrow);
+    app.key(Key::Return);
+    app.settle();
+    assert_eq!(app.app().get_draft_finish(), "2025-09-28");
 }

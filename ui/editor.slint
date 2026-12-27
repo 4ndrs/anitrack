@@ -1,5 +1,6 @@
+import { DateField } from "date-field.slint";
 import { App } from "types.slint";
-import { Action, Eyebrow, Press, Field, Page, CloseButton } from "controls.slint";
+import { Action, Eyebrow, Press, Field, NumericField, Page, CloseButton } from "controls.slint";
 
 export component StatusChoice inherits Press {
     private property <int> highlight;
@@ -88,12 +89,14 @@ component FormItem inherits Rectangle {
     Rectangle { y: 29px; height: parent.height - self.y; @children }
 }
 
-component NumberField inherits Field {
+component NumberField inherits NumericField {
     trailing: 22px;
+    decimal: root.scale == 10;
     in property <int> maximum;
     in property <int> scale: 1;
     function step(delta: int) {
-        root.value = clamp(round(root.value.to-float() * root.scale) + delta, 0, root.maximum * root.scale) / root.scale;
+        let current = root.number.is-float() ? root.number.to-float() : root.number.replace-all(".", ",").to-float();
+        root.value = clamp(round(current * root.scale) + delta, 0, root.maximum * root.scale) / root.scale;
         root.edited();
     }
     Rectangle {
@@ -129,6 +132,8 @@ component NumberField inherits Field {
 }
 
 export component Editor inherits Rectangle {
+    private property <bool> partial-start: App.partial-start && App.draft-start == "";
+    private property <bool> partial-finish: App.partial-finish && App.draft-finish == "";
     private property <bool> available: !App.loading-fields && !App.fields-unavailable;
     private property <bool> active: App.panel == "editor" && App.confirm == "" && !App.busy;
     // The confirmation buttons disappear when editing resumes. Keep Esc
@@ -204,24 +209,24 @@ export component Editor inherits Rectangle {
             }
             FormItem {
                 index: 1; available: fields.width; narrow: root.narrow; label: "Score / 10";
-                NumberField { label: "Score / 10"; enabled: root.active; maximum: 10; scale: 10; value <=> App.draft-score; }
+                NumberField { label: "Score / 10"; enabled: root.active; maximum: 10; scale: 10; number <=> App.draft-score; }
             }
             FormItem {
                 index: 2; available: fields.width; narrow: root.narrow; label: "Episode progress";
-                NumberField { label: "Episode progress"; enabled: root.active; maximum: App.selected.total > 0 ? App.selected.total : 2147483647; value <=> App.draft-progress; }
+                NumberField { label: "Episode progress"; enabled: root.active; maximum: App.selected.total > 0 ? App.selected.total : 2147483647; number <=> App.draft-progress; }
             }
             FormItem {
                 index: 3; available: fields.width; narrow: root.narrow; label: "Start date";
-                Field {
-                    label: "Start date"; enabled: root.active; placeholder: "YYYY-MM-DD"; ink: #68aee7;
+                DateField {
+                    label: "Start date"; enabled: root.active;
                     value <=> App.draft-start;
                     edited => { App.touch("startedAt"); }
                 }
             }
             FormItem {
                 index: 4; available: fields.width; narrow: root.narrow; label: "Finish date";
-                Field {
-                    label: "Finish date"; enabled: root.active; placeholder: "YYYY-MM-DD"; ink: #68aee7;
+                DateField {
+                    label: "Finish date"; enabled: root.active;
                     value <=> App.draft-finish;
                     edited => { App.touch("completedAt"); }
                 }
@@ -230,19 +235,19 @@ export component Editor inherits Rectangle {
                 index: 5; available: fields.width; narrow: root.narrow; label: "Total rewatches";
                 NumberField {
                     label: "Total rewatches"; enabled: root.active; maximum: 1000;
-                    value <=> App.draft-repeat;
-                    edited => { App.touch("repeat"); }
+                    number <=> App.draft-repeat;
+                    number-edited => { App.touch("repeat"); }
                 }
             }
             partial := Text {
                 x: 0px;
                 y: last.y + last.height + 10px;
-                height: App.partial-start || App.partial-finish ? 24px : 0px;
+                height: root.partial-start || root.partial-finish ? 24px : 0px;
                 visible: self.height > 0px;
                 color: #ffbf65;
                 font-size: 13px;
-                text: App.partial-start && App.partial-finish ? "Partial start and finish dates kept unless replaced."
-                    : App.partial-start ? "Partial start date kept unless replaced." : "Partial finish date kept unless replaced.";
+                text: root.partial-start && root.partial-finish ? "Partial start and finish dates kept unless replaced."
+                    : root.partial-start ? "Partial start date kept unless replaced." : "Partial finish date kept unless replaced.";
             }
             Text { x: 0px; y: partial.y + partial.height + 14px; color: #9eb4ca; font-size: 14px; text: "Notes"; }
             notes := Field {

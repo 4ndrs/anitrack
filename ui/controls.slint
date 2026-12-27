@@ -1,3 +1,5 @@
+import { App } from "types.slint";
+
 export component Eyebrow inherits Text {
     font-size: 11px;
     font-weight: 800;
@@ -91,6 +93,7 @@ export component Field inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> multiline;
     in property <bool> password;
+    in property <InputType> input-type: InputType.text;
     in property <length> trailing: clearable ? 24px : 0px;
     in property <length> size: 14px;
     in property <length> pad: clearable ? 15px : 12px;
@@ -138,7 +141,7 @@ export component Field inherits Rectangle {
             accessible-label: root.label;
             color: root.ink;
             font-size: root.size;
-            input-type: root.password ? InputType.password : InputType.text;
+            input-type: root.password ? InputType.password : root.input-type;
             single-line: !root.multiline;
             wrap: root.multiline ? word-wrap : no-wrap;
             vertical-alignment: root.multiline ? top : center;
@@ -176,6 +179,28 @@ export component Field inherits Rectangle {
             fill: parent.hovered ? #d9e6f4 : #9fadbd;
             commands: "M0 6L6 0H15V12H6Z M6 4L8 6L6 8L7.5 9.5L9.5 7.5L11.5 9.5L13 8L11 6L13 4L11.5 2.5L9.5 4.5L7.5 2.5Z";
         }
+    }
+}
+
+export component NumericField inherits Field {
+    in-out property <string> number;
+    in property <bool> decimal;
+    callback number-edited();
+
+    // Decimal mode accepts signs and only the system separator. Accept both
+    // comma and dot for scores and keep the draft in Rust's decimal format.
+    input-type: root.decimal ? InputType.text : InputType.number;
+    init => { root.value = root.number; }
+    changed number => { root.value = root.number; }
+    edited => {
+        // Slint's input-type check doesn't run for clipboard insertions.
+        if !App.valid-number(root.value, root.decimal) {
+            root.value = root.number;
+            return;
+        }
+        root.value = root.value.replace-all(",", ".");
+        root.number = root.value;
+        root.number-edited();
     }
 }
 

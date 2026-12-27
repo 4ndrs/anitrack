@@ -1,5 +1,5 @@
 import { App, Anime } from "types.slint";
-import { Action, Eyebrow, Press, Field, Page } from "controls.slint";
+import { Action, Press, Field, Page } from "controls.slint";
 
 component Header inherits Rectangle {
     background: #151f2e;
@@ -287,13 +287,16 @@ export component Library inherits Rectangle {
     private property <length> inset: narrow ? 20px : max(48px, (self.width - 1450px) / 2 + 48px);
     private property <length> content: self.width - 2 * inset;
     private property <length> gap: narrow ? 16px : 28px;
-    private property <length> top: narrow ? 35px : 60px;
+    private property <length> top: narrow ? 18px : 36px;
+    private property <length> heading-center: top + 27px;
+    // Leave space for a save or account notice without moving the controls.
+    private property <length> tabs-top: top + 84px;
     private property <int> columns: max(1, floor((content + gap) / (gap + (narrow ? 130px : 160px))));
     private property <length> cell: (content + gap) / columns - gap;
     private property <length> poster: cell * 265 / 185;
     // Reserve two lines for long titles. The drawer shows the full title.
     private property <length> stride: poster + 50px + (narrow ? 25px : 38px);
-    private property <length> grid-top: top + 362px;
+    private property <length> grid-top: tabs-top + 218px;
     // Keep one spare row on either side while scrolling. Indexing the model
     // here also bounds cover decoding to the cards near the viewport.
     private property <length> scrolled: -list.offset - grid-top;
@@ -301,7 +304,7 @@ export component Library inherits Rectangle {
     private property <int> end-row: max(0, ceil((scrolled + list.height) / stride) + 1);
     private property <int> first: first-row * columns;
     private property <int> card-count: max(0, min(App.rows.length, end-row * columns) - first);
-    private property <bool> compact: list.offset + top + 56.5px <= 28px;
+    private property <bool> compact: list.offset + heading-center <= 28px;
     private property <int> tab: App.tab;
     private property <string> query: App.query;
     changed tab => { list.offset = 0px; }
@@ -322,10 +325,9 @@ export component Library inherits Rectangle {
         extent: root.grid-top + (App.rows.length == 0 ? 160px :
             ceil(App.rows.length / root.columns) * root.stride - (root.narrow ? 25px : 38px)) + root.top;
 
-        Eyebrow { x: root.inset; y: root.top; height: 16px; vertical-alignment: center; text: "YOUR ANIME"; }
         Text {
             x: root.inset;
-            y: root.top + 26px;
+            y: root.heading-center - self.height / 2;
             height: 54px;
             vertical-alignment: center;
             text: "My list";
@@ -334,7 +336,7 @@ export component Library inherits Rectangle {
         }
         Text {
             x: root.inset;
-            y: root.top + 90px;
+            y: root.top + 55px;
             height: 23px;
             vertical-alignment: center;
             width: root.content;
@@ -343,13 +345,13 @@ export component Library inherits Rectangle {
                 : App.pending > 0 ? "Saved locally · \{App.pending} pending. Select Sync list to retry."
                 : !App.connected ? "Open Account to connect to AniList."
                 : !App.can-edit && !App.busy ? "Sync list to enable editing for this account."
-                : "Your anime, all in one place.";
+                : "";
             font-size: 15px;
             color: App.pending > 0 ? #ffbf65 : #71869b;
         }
         Text {
             x: root.inset;
-            y: root.top + 239px;
+            y: root.tabs-top + 95px;
             height: 22px;
             vertical-alignment: center;
             text: "Search";
@@ -359,7 +361,7 @@ export component Library inherits Rectangle {
         }
         search := Field {
             x: root.inset;
-            y: root.top + 271px;
+            y: root.tabs-top + 127px;
             width: min(300px, root.content - 100px);
             height: 49px;
             background: #151f2e;
@@ -373,7 +375,7 @@ export component Library inherits Rectangle {
         }
         Text {
             x: root.inset + root.content - self.width;
-            y: root.top + 302px;
+            y: root.tabs-top + 158px;
             height: 18px;
             vertical-alignment: center;
             font-size: 12px;
@@ -401,14 +403,14 @@ export component Library inherits Rectangle {
         // move the list when the pointer is over the pinned row.
         Tabs {
             x: root.inset;
-            y: max(root.top + 144px, -list.offset);
+            y: max(root.tabs-top, -list.offset);
             width: root.content;
             compact: root.compact;
             gap: root.narrow ? 20px : 30px;
         }
         FindButton {
             x: root.inset + root.content - self.width;
-            y: max(root.top + 56.5px, -list.offset + 28px) - self.height / 2;
+            y: max(root.heading-center, -list.offset + 28px) - self.height / 2;
             compact: root.compact;
         }
     }
