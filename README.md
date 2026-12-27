@@ -2,11 +2,125 @@
 
 A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. List edits are sent to AniList.
 
+[Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
+
 ![Completed tab with cached covers and episode counts](docs/previews/library.png)
 
-See [Install and release AniTrack](docs/releases.md) for Linux AppImage, macOS DMG, Gentoo source builds and GitHub Actions.
+## Install and update on macOS with Homebrew
 
-## Run
+Install the cask to put AniTrack in Applications. Homebrew selects the
+Apple silicon or Intel package and links the `anitrack` command.
+
+```sh
+brew install --cask 4ndrs/apps/anitrack
+anitrack --version
+```
+
+The app is ad hoc signed. Keep quarantine enabled and stop if macOS blocks launch.
+
+To update the cask, quit AniTrack, then run these commands.
+
+```sh
+brew update
+brew upgrade --cask 4ndrs/apps/anitrack
+anitrack --version
+```
+
+For a local build launched from the terminal, install the source formula with
+`brew install --formula --build-from-source 4ndrs/apps/anitrack`. Quit AniTrack
+before upgrading, then run `brew update`,
+`brew upgrade --formula --build-from-source 4ndrs/apps/anitrack`, and
+`anitrack --version`. See the [Homebrew tap](https://github.com/4ndrs/homebrew-apps#readme)
+for switching between packages or moving from a manually installed copy.
+
+See the [installation and release guide](docs/releases.md) for manual macOS
+DMG installs and GitHub Actions builds.
+
+## Install and update on Linux
+
+### AppImage on x86_64
+
+Download `AniTrack-0.3.0-x86_64.AppImage` and `SHA256SUMS` from the
+[latest release](https://github.com/4ndrs/anitrack/releases/latest) into the
+same directory. Run these commands there and replace `0.3.0` with the
+version you downloaded.
+
+```sh
+grep -F '  AniTrack-0.3.0-x86_64.AppImage' SHA256SUMS | sha256sum --check - &&
+  install -Dm755 AniTrack-0.3.0-x86_64.AppImage "$HOME/.local/bin/anitrack" &&
+  "$HOME/.local/bin/anitrack"
+```
+
+If FUSE is unavailable, run `"$HOME/.local/bin/anitrack" --appimage-extract-and-run`.
+Append `--version` to that command to check the version without launching the app.
+For system libraries and login requirements, see the [Linux runtime guide](docs/releases.md#linux).
+To update, quit AniTrack, download the new AppImage and its `SHA256SUMS`,
+then repeat the commands with the new version.
+
+### Build a release from source
+
+Install stable Rust and the native development libraries listed in
+[the Ubuntu build dependencies script](scripts/linux-build-deps.sh). Use your
+distribution's equivalents when building elsewhere. The build uses the
+checked-in CSS and needs neither Node nor the Dioxus CLI.
+
+Download the vendored `AniTrack-0.3.0-source.tar.gz` and `SHA256SUMS` from
+the [latest release](https://github.com/4ndrs/anitrack/releases/latest). The
+release tarball includes vendored dependencies. GitHub’s automatic **Source
+code** archives omit them. From the download directory, substitute the version
+you downloaded.
+
+```sh
+grep -F '  AniTrack-0.3.0-source.tar.gz' SHA256SUMS | sha256sum --check - &&
+  tar -xzf AniTrack-0.3.0-source.tar.gz &&
+  cd AniTrack-0.3.0-source &&
+  cargo build --frozen --release &&
+  install -Dm755 target/release/anitrack "$HOME/.local/bin/anitrack" &&
+  "$HOME/.local/bin/anitrack"
+```
+
+To update, quit AniTrack and repeat with the new archive and checksums.
+If you build from a Git checkout, use `cargo build --locked --release`
+to fetch dependencies from Cargo, then use the same install command.
+
+### Gentoo overlay
+
+The AppImage and manual source build share `~/.local/bin/anitrack`. If you
+switch to Gentoo, move the local copy out of your PATH so it does not shadow
+`/usr/bin/anitrack`.
+
+With Git and `app-eselect/eselect-repository` installed, register and sync
+the [4ndrs overlay](https://github.com/4ndrs/gentoo-overlay) as root.
+
+```sh
+eselect repository add 4ndrs git https://github.com/4ndrs/gentoo-overlay.git
+emaint sync -r 4ndrs
+```
+
+On stable amd64, add this entry to `/etc/portage/package.accept_keywords`
+or a file inside it if it is a directory.
+
+```text
+=media-video/anitrack-0.3.0::4ndrs ~amd64
+```
+
+Install as root.
+
+```sh
+emerge --ask =media-video/anitrack-0.3.0::4ndrs
+```
+
+To upgrade, quit AniTrack, sync the overlay with `emaint sync -r 4ndrs`,
+update the keyword entry to the new version, and run
+`emerge --ask --update media-video/anitrack::4ndrs` as root.
+
+To follow the default branch, use the keyword entry
+`=media-video/anitrack-9999::4ndrs **` and run
+`emerge --ask =media-video/anitrack-9999::4ndrs` as root to install or
+rebuild. See the [overlay guide](https://github.com/4ndrs/gentoo-overlay#anitrack)
+for switching between release and live packages.
+
+## Run from source for development
 
 Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and `dx serve --desktop`. Re-run `npm run css` after changing Tailwind classes or styles. Linux also needs the system libraries listed in the Dioxus desktop documentation, including WebKitGTK and GTK development packages, plus a running Secret Service provider for storing the access token.
 
