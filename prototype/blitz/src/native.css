@@ -1,0 +1,45 @@
+/* Replace browser window and sticky positioning hooks with a native frame
+   and an in-flow heading. Keep the desktop palette, metrics and grid. */
+.header .primary { background:#256e95; color:#08121b; cursor:default }
+.demo { position:relative; height:100vh; background:#0b1622; line-height:1.5 }
+.header,.status-bar { position:relative; z-index:0 }
+.brand-icon,.brand-icon svg { width:34px; height:34px }
+.page-head p { margin:0 }
+.page-head { padding-right:0; display:flex; align-items:center; justify-content:space-between }
+.find-anime { position:relative; top:0; transform:none }
+.tab { display:flex; align-items:center; flex-shrink:0 }
+.search-box { position:relative; width:300px; background:#151f2e; border-radius:5px }
+.search-prompt { position:absolute; top:13px; left:15px; color:#71869b }
+.search-box input { position:relative; background:transparent; width:100%; padding-right:40px }
+.search-box input:focus { background:#151f2e }
+.clear-search { position:absolute; top:5px; right:5px; height:38px; width:38px; color:#b5c5d5; background:transparent; font-size:20px }
+.card h2 { cursor:pointer }
+.card-details { width:100%; height:100% }
+.episode-controls { left:0; right:0; width:84px; margin:0 auto; transform:none; justify-content:center }
+.episode-controls button[disabled] { opacity:.55 }
+.episode-controls button,.pencil { display:flex; align-items:center; justify-content:center }
+/* Blitz computes an empty poster at zero height before decoding the image. */
+.poster { width:100% }
+.poster img { position:absolute; inset:0 }
+
+/* These are in-window layers instead of WebView dialogs and child windows. */
+.details { position:absolute; display:flex; align-items:center; justify-content:center; z-index:10 }
+.dismiss { position:absolute; inset:0; width:100%; height:100%; background:#020811bf }
+.details-pane,.entry-editor,.catalog { position:relative; inset:auto; z-index:1; animation:none }
+.details-pane { width:470px }
+.account-pane { margin-right:auto }
+.details-intro img { width:132px; height:189px }
+.entry-editor,.catalog { width:94%; max-width:790px; max-height:94%; border-radius:10px }
+.editor-cover { height:120px }
+.editor-body .status-choice { display:flex; flex-direction:column; gap:8px; color:#9eb4ca; font-size:14px }
+.status-trigger { padding:10px 12px; height:43px; background:#0b1622; color:#d9e6f4; border-radius:5px; text-align:left }
+.editor-body .tabs { gap:16px; flex-wrap:wrap; background:transparent }
+.editor-body .hint { margin-top:10px }
+.catalog { max-width:940px; height:86% }
+.catalog-top { position:relative }
+.catalog-top .search-box { background:#0b1622; width:100% }
+.catalog-top .search-prompt { top:10px }
+.catalog-top input { height:42px; width:100% }
+.catalog-top input:focus { background:#0b1622 }
+.catalog-overview img { width:122px; height:175px }
+.catalog-hit.chosen { background:#1b344c; box-shadow:none; border-left:3px solid #3db4f2; padding-left:7px }

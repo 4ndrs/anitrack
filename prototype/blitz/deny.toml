@@ -1,0 +1,28 @@
+# Before distribution, preserve notices, supply covered source and review
+# embedded assets separately from this experiment's Rust dependencies.
+[licenses]
+allow = [
+    "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause",
+    "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib",
+]
+exceptions = [
+    { crate = "anitrack-blitz", allow = ["GPL-3.0-or-later"] },
+    { crate = "app_units", allow = ["MPL-2.0"] },
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },
+    { crate = "selectors", allow = ["MPL-2.0"] },
+    { crate = "stylo", allow = ["MPL-2.0"] },
+    { crate = "stylo_atoms", allow = ["MPL-2.0"] },
+    { crate = "stylo_config", allow = ["MPL-2.0"] },
+    { crate = "stylo_derive", allow = ["MPL-2.0"] },
+    { crate = "stylo_dom", allow = ["MPL-2.0"] },
+    { crate = "stylo_static_prefs", allow = ["MPL-2.0"] },
+    { crate = "stylo_traits", allow = ["MPL-2.0"] },
+    { crate = "to_shmem", allow = ["MPL-2.0"] },
+    { crate = "to_shmem_derive", allow = ["MPL-2.0"] },
+    { crate = "uluru", allow = ["MPL-2.0"] },
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
+    { crate = "hexf-parse", allow = ["CC0-1.0"] },
+]
