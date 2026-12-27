@@ -45,6 +45,41 @@ impl Library {
     fn entry_mut(&mut self, id: i32) -> Option<&mut Rc<Entry>> {
         self.entries.iter_mut().find(|e| e.id == id)
     }
+
+    // Only a successful local save should move the user. Background
+    // confirmations update the entry without interrupting navigation.
+    fn apply_local_edit(
+        &mut self,
+        edit: &storage::Edit,
+        status: String,
+    ) -> Option<(String, String)> {
+        let item = Rc::make_mut(self.entry_mut(edit.id)?);
+        item.progress = edit.progress;
+        if item.status == status {
+            return None;
+        }
+        item.status = status;
+        Some((item.status.clone(), item.title.clone()))
+    }
+
+    fn filtered(&self, tab: &str, search: &str) -> Vec<&Rc<Entry>> {
+        let query = search.to_lowercase();
+        let mut visible: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                e.status == tab && (query.is_empty() || e.title.to_lowercase().contains(&query))
+            })
+            .collect();
+        // Keep the requested title in the first batch even when its name
+        // also occurs in many other titles.
+        if !query.is_empty()
+            && let Some(index) = visible.iter().position(|e| e.title == search)
+        {
+            visible[..=index].rotate_right(1);
+        }
+        visible
+    }
 }
 
 fn next_episode(progress: i32, total: Option<i32>, delta: i32) -> Option<i32> {
@@ -258,7 +293,16 @@ fn App() -> Element {
         },
     );
     let show_details = use_callback(move |entry| viewing.set(Some(entry)));
-    let submit = use_callback(move |edit: storage::Edit| {
+    let view_in_list = use_callback(move |(status, title): (String, String)| {
+        search.set(title);
+        limit.set(BATCH);
+        tab.set(status);
+        document::eval("document.querySelector('.list-scroll')?.scrollTo(0, 0)");
+    });
+    let submit = use_callback(move |(edit, status): (storage::Edit, String)| {
+        if let Some(destination) = entries.write().apply_local_edit(&edit, status) {
+            view_in_list.call(destination);
+        }
         let edit = Rc::new(edit);
         pending.with_mut(|edits| {
             edits.retain(|p| p.id != edit.id);
@@ -314,14 +358,7 @@ fn App() -> Element {
             while let Some(outcome) = rx.next().await {
                 editing.set(false);
                 match outcome {
-                    editor::Outcome::Saved(edit, status) => {
-                        if let Some(entry) = entries.write().entry_mut(edit.id) {
-                            let item = Rc::make_mut(entry);
-                            item.status = status;
-                            item.progress = edit.progress;
-                        }
-                        submit.call(edit);
-                    }
+                    editor::Outcome::Saved(edit, status) => submit.call((edit, status)),
                     editor::Outcome::Removed(id) => {
                         entries.write().entries.retain(|e| e.id != id);
                         pending.write().retain(|e| e.id != id);
@@ -380,25 +417,21 @@ fn App() -> Element {
         {
             return;
         }
-        let mut library = entries.write();
-        let Some(entry) = library.entry_mut(id) else {
+        let Some(entry) = entries.peek().entries.iter().find(|e| e.id == id).cloned() else {
             return;
         };
         let Some(progress) = next_episode(entry.progress, entry.episodes, delta) else {
             return;
         };
         let changes = serde_json::Map::from_iter([("progress".into(), progress.into())]);
-        let (edit, status) = match storage::save_changes(user_id, entry, changes) {
+        let (edit, status) = match storage::save_changes(user_id, &entry, changes) {
             Ok(saved) => saved,
             Err(e) => {
                 message.set(format!("Could not save episode locally: {e}"));
                 return;
             }
         };
-        let item = Rc::make_mut(entry);
-        item.progress = progress;
-        item.status = status;
-        submit.call(edit);
+        submit.call((edit, status));
     });
     let needs_sync = owner().is_none()
         || profile()
@@ -433,11 +466,7 @@ fn App() -> Element {
                         library.entries.insert(index, card);
                         continue;
                     }
-                    catalog::Action::View(status, title) => {
-                        search.set(title);
-                        limit.set(BATCH);
-                        tab.set(status);
-                    }
+                    catalog::Action::View(status, title) => view_in_list.call((status, title)),
                     catalog::Action::Hide => {}
                 }
                 if let Some(child) = catalog.peek().as_ref() {
@@ -483,15 +512,9 @@ fn App() -> Element {
     };
     let blocked = editing() || searching();
     let selected = tab();
-    let query = search().to_lowercase();
     let snapshot = entries.read();
     let library = &snapshot.entries;
-    let visible: Vec<_> = library
-        .iter()
-        .filter(|e| {
-            e.status == selected && (query.is_empty() || e.title.to_lowercase().contains(&query))
-        })
-        .collect();
+    let visible = snapshot.filtered(&selected, &search.read());
     rsx! {
         header { class: "header",
             onmousedown: move |event| {
@@ -592,7 +615,7 @@ fn App() -> Element {
                         }
                     }
                 }
-                div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", "{visible.len()} titles" } }
+                div { class: "toolbar", div { label { r#for: "search", "Search" } input { id: "search", placeholder: "Search your list…", value: "{search}", oninput: move |e| { limit.set(BATCH); search.set(e.value()); } } } span { class: "results", if visible.len() == 1 { "1 title" } else { "{visible.len()} titles" } } }
                 if visible.is_empty() { div { class: "empty", h2 { "Nothing here yet" } p { "Connect your AniList account and sync your list, or try a different search." } } } else {
                     div { class: "grid", for entry in visible.iter().take(limit()) { AnimeCard { key: "{entry.id}", entry: Rc::clone(entry), locked, pending: pending.read().iter().any(|e|e.id==entry.id), edit: edit_progress, show_details, open_editor, editor_locked: locked || sending()>0 } } }
                     if visible.len() > limit() {
@@ -822,6 +845,54 @@ fn AccountPanel(
             }
         }
     }
+}
+
+#[test]
+fn local_status_changes_follow_the_title_and_clearing_search_restores_the_tab() {
+    let entry = Entry {
+        id: 1,
+        title: "Movie".into(),
+        status: "PLANNING".into(),
+        progress: 0,
+        episodes: Some(1),
+        cover_url: None,
+        cover_data: None,
+        details: "{}".into(),
+    };
+    let mut library = Library {
+        entries: vec![
+            Rc::new(Entry {
+                id: 2,
+                status: "COMPLETED".into(),
+                title: "Another Movie".into(),
+                ..entry.clone()
+            }),
+            Rc::new(Entry {
+                id: 3,
+                status: "COMPLETED".into(),
+                title: "Other".into(),
+                ..entry.clone()
+            }),
+            Rc::new(entry),
+        ],
+        covers: Default::default(),
+    };
+    let edit = storage::Edit {
+        user_id: 4,
+        id: 1,
+        progress: 1,
+        patch: None,
+    };
+    let (tab, search) = library.apply_local_edit(&edit, "COMPLETED".into()).unwrap();
+    assert_eq!((&*tab, &*search), ("COMPLETED", "Movie"));
+    assert_eq!(library.filtered(&tab, &search)[0].id, 1);
+    assert_eq!(library.filtered(&tab, "").len(), 3);
+    assert_eq!(library.apply_local_edit(&edit, "COMPLETED".into()), None);
+    assert_eq!(
+        library.apply_local_edit(&edit, "PAUSED".into()),
+        Some(("PAUSED".into(), "Movie".into()))
+    );
+    assert_eq!(library.filtered("PAUSED", "movie")[0].progress, 1);
 }
 
 #[test]

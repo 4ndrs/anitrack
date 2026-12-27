@@ -33,7 +33,15 @@
     }
 
     positionUnderline();
-    new MutationObserver(positionUnderline).observe(tabs, {
+    new MutationObserver(() => {
+        positionUnderline();
+        const active = tabs.querySelector(".tab.active");
+        if (!active) return;
+        // Reveal the destination on narrow windows without scrolling the list.
+        const right = active.offsetLeft + active.offsetWidth;
+        if (active.offsetLeft < tabs.scrollLeft) tabs.scrollLeft = active.offsetLeft;
+        else if (right > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = right - tabs.clientWidth;
+    }).observe(tabs, {
         attributes: true, attributeFilter: ["class"], subtree: true
     });
     const resize = new ResizeObserver(positionUnderline);

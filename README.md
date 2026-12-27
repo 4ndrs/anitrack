@@ -82,6 +82,12 @@ A one-episode movie goes straight from **Planning** to **Completed**.
 
 ![Episode controls and edit pencil on a completed title](docs/previews/progress.png)
 
+When an episode button or an editor save changes a title’s status, AniTrack
+opens the new tab and fills **Search** with that title, even offline.
+Clear **Search** to see the whole tab again.
+
+![Completed tab filtered to Lanterns of the Tide with 1/1 episode watched](docs/previews/progress-completed.png)
+
 AniTrack fills empty start and finish dates with the local day you recorded
 the first and last episodes, including offline. It leaves existing and
 partial dates alone. Finishing a rewatch increases the count and keeps the
