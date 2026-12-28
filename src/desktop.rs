@@ -43,6 +43,14 @@ impl Windows {
         self.library.global::<App>()
     }
 
+    pub fn reveal_title(&self, status: &str, title: &str) {
+        let app = self.main();
+        app.set_tab(crate::tab_index(status));
+        app.set_query(title.into());
+        // The exact match comes first even when the filter is already this title.
+        self.library.invoke_scroll_to_top();
+    }
+
     pub fn find(&self) -> App<'_> {
         self.find.global::<App>()
     }

@@ -36,6 +36,8 @@ const SCROLLBAR_END: (f32, f32) = (
     },
     793.,
 );
+const PINNED_WATCHING: (f32, f32) = (WATCHING.0, 100.);
+const PINNED_COMPLETED: (f32, f32) = (COMPLETED.0, 100.);
 const PINNED_FIND: (f32, f32) = (1210., 100.);
 const FIND: (f32, f32) = (1160., 135.);
 const ACCOUNT: (f32, f32) = (1062., 36.);
@@ -591,6 +593,86 @@ fn library_notices_keep_the_tabs_and_cards_in_place() {
 }
 
 #[test]
+fn pinned_tabs_keep_library_scroll_depth() {
+    let mut app = OffscreenApp::new();
+    // Both Watching and Completed have multiple rows at this width.
+    app.resize(PhysicalSize::new(900, 800));
+    let cards = |app: &OffscreenApp| app.region(48..440, 260..600);
+    app.scroll(SCROLL_AREA, -200.);
+    app.settle();
+    app.click(PINNED_COMPLETED);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 1);
+    let switched = cards(&app);
+
+    // Compare with scrolling Completed to the same depth from the top.
+    app.scroll(SCROLL_AREA, 2000.);
+    app.settle();
+    let top = cards(&app);
+    app.scroll(SCROLL_AREA, -200.);
+    app.settle();
+    let scrolled = cards(&app);
+    assert!(top != scrolled, "Completed must be scrollable");
+    assert!(
+        switched == scrolled,
+        "switching should show the same cards as scrolling 200px"
+    );
+    app.click(PINNED_COMPLETED);
+    app.settle();
+    assert!(
+        cards(&app) == scrolled,
+        "reselecting leaves the cards in place"
+    );
+    app.scroll(SCROLL_AREA, -100.);
+    app.settle();
+    assert!(
+        cards(&app) != scrolled,
+        "Completed still has room to scroll"
+    );
+}
+
+#[test]
+fn pinned_tabs_carry_the_clamped_depth_back_to_the_longer_list() {
+    let mut app = OffscreenApp::new();
+    // Watching has three rows and Completed has two.
+    app.resize(PhysicalSize::new(900, 940));
+    app.settle();
+    // At the end of Completed, the search field is still visible below the tabs.
+    let search = |app: &OffscreenApp| app.region(48..348, 135..240);
+    let watching_top = app.region(48..440, 72..400);
+    app.scroll(SCROLL_AREA, -2000.);
+    app.settle();
+
+    app.click(PINNED_COMPLETED);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 1);
+    let clamped = search(&app);
+    app.scroll(SCROLL_AREA, -2000.);
+    app.settle();
+    assert!(search(&app) == clamped, "Completed is already at the end");
+
+    app.click(PINNED_WATCHING);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 0);
+    assert!(search(&app) == clamped, "search should stay in place");
+
+    // Make Completed fit while Watching still has room for the carried offset.
+    app.resize(PhysicalSize::new(900, 1200));
+    app.settle();
+    assert!(search(&app) == clamped, "Watching should still be scrolled");
+    app.click(PINNED_COMPLETED);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 1);
+    app.click(WATCHING);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 0);
+    assert!(
+        app.region(48..440, 72..400) == watching_top,
+        "a fitting list carries zero"
+    );
+}
+
+#[test]
 fn library_search_progress_and_sticky_tabs() {
     let mut app = OffscreenApp::new();
     app.app()
@@ -719,13 +801,15 @@ fn library_search_progress_and_sticky_tabs() {
     app.settle();
     app.assert_closed(View::Find, &find);
 
-    app.click((COMPLETED.0, PINNED_FIND.1));
+    app.click(PINNED_COMPLETED);
     app.settle();
     assert_eq!(app.app().get_tab(), 1);
+    app.shortcut("f");
+    app.settle();
     app.click(SEARCH);
     app.type_text("test");
     app.settle();
-    assert_eq!(app.app().get_query(), "test", "new tabs start at the top");
+    assert_eq!(app.app().get_query(), "test", "shortcut reveals search");
 }
 
 #[test]
@@ -1038,6 +1122,44 @@ fn library_remains_usable_with_find_and_a_draft_open() {
     app.assert_closed(View::Editor, &editor);
     app.assert_closed(View::Find, &find);
     assert!(!app.ui.window().is_visible());
+}
+
+#[test]
+fn view_in_list_reveals_title_under_identical_filter() {
+    let title = "Skyline Post";
+    let mut app = OffscreenApp::build(|| {
+        let mut entries = fixtures::library();
+        // Keep the exact match first in Completed and both filtered lists scrollable.
+        for (i, (entry, _)) in entries.iter_mut().enumerate() {
+            entry.status = if i % 2 == 0 { "COMPLETED" } else { "CURRENT" }.into();
+            if i > 0 {
+                entry.title = format!("{title} {i}");
+            }
+        }
+        create_with_fixtures(entries)
+    });
+    app.shortcut("f");
+    app.type_text(title);
+    app.settle();
+    assert_eq!(app.app().get_query(), title);
+    app.scroll(SCROLL_AREA, -1000.);
+    app.settle();
+    app.click(PINNED_FIND);
+    app.settle();
+    let find = app.panel(View::Find);
+    find.type_text(title);
+    find.key(Key::Return);
+    app.settle();
+    find.click(CATALOG_FIRST_RESULT);
+    app.settle();
+    find.click(CATALOG_ADD);
+    app.settle();
+    app.assert_closed(View::Find, &find);
+    assert_eq!(app.app().get_tab(), 1);
+    assert_eq!(app.app().get_query(), title);
+    app.click(COVER);
+    app.settle();
+    assert_eq!(app.app().get_selected().title, title);
 }
 
 #[test]

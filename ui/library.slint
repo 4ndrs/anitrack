@@ -348,15 +348,15 @@ export component Library inherits Rectangle {
     }
 
     private property <bool> compact: list.offset + heading-center <= 28px;
-    private property <int> tab: App.tab;
     private property <string> query: App.query;
-    changed tab => { list.offset = 0px; }
-    changed query => { list.offset = 0px; }
+    changed query => { root.scroll-to-top(); }
+
+    public function scroll-to-top() { list.offset = 0px; }
 
     public function turn-page(delta: int) { list.turn-page(delta); }
 
     public function focus-search() {
-        list.offset = 0px;
+        root.scroll-to-top();
         search.focus();
     }
 
