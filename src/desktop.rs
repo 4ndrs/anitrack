@@ -56,6 +56,7 @@ pub struct Desktop {
     windows: Windows,
     session: RefCell<Session>,
     prompt: RefCell<Option<PanelWindow>>,
+    pub pending_size: window::PendingSize,
 }
 
 impl Desktop {
@@ -66,6 +67,7 @@ impl Desktop {
             windows,
             session: RefCell::new(session),
             prompt: RefCell::default(),
+            pending_size: Default::default(),
         });
         desktop.bind();
         desktop.update();
@@ -229,6 +231,10 @@ impl Desktop {
     }
 
     pub fn receive(&self, event: Event) {
+        if let Event::WindowSize(saved) = event {
+            window::remember(&self.windows.library, saved, self.pending_size.clone());
+            return;
+        }
         self.session.borrow_mut().receive(&self.windows, event);
         self.update();
     }

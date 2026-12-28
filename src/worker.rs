@@ -51,7 +51,9 @@ pub enum Job {
 }
 
 pub enum Event {
-    Loaded(AppResult<Snapshot>, Option<Profile>),
+    WindowSize(Option<(u32, u32)>),
+    LibraryLoaded(AppResult<Snapshot>),
+    AccountRestored(Option<Profile>),
     Status(String),
     Connected(AppResult<Profile>),
     Synced(AppResult<bool>, AppResult<Snapshot>, Option<Profile>),
@@ -79,8 +81,34 @@ pub fn start() -> AppResult<(UnboundedSender<Job>, UnboundedReceiver<Event>)> {
     Ok((send, receive))
 }
 
+fn restore_session(
+    events: &UnboundedSender<Event>,
+    saved_profile: impl FnOnce() -> Option<Profile>,
+) -> AppResult<()> {
+    // Opening SQLite can run migrations. Restore the window first, then let
+    // the user browse the cache even if the credential store needs unlocking.
+    events.send(Event::WindowSize(storage::window_size()))?;
+    events.send(Event::LibraryLoaded(Snapshot::load()))?;
+    events.send(Event::AccountRestored(saved_profile()))?;
+    Ok(())
+}
+
+#[test]
+fn startup_delivers_the_cache_before_reading_credentials() {
+    let (events, mut inbox) = mpsc::unbounded_channel();
+    restore_session(&events, || {
+        assert!(matches!(inbox.try_recv(), Ok(Event::WindowSize(None))));
+        assert!(matches!(inbox.try_recv(), Ok(Event::LibraryLoaded(Ok(_)))));
+        None
+    })
+    .unwrap();
+    assert!(matches!(inbox.try_recv(), Ok(Event::AccountRestored(None))));
+}
+
 async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
-    let _ = events.send(Event::Loaded(Snapshot::load(), sync::saved_profile()));
+    if restore_session(&events, sync::saved_profile).is_err() {
+        return;
+    }
     let mut next = Instant::now();
     let report = |s| {
         let _ = events.send(Event::Status(s));

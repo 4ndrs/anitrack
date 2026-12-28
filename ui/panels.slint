@@ -199,7 +199,7 @@ component Drawer inherits Rectangle {
                 CloseButton {
                     x: parent.width - self.width - 22px;
                     drawer: true;
-                    enabled: root.opened && !App.busy;
+                    enabled: root.opened && (root.account ? !App.busy : App.can-view-details);
                     clicked => { App.close(); }
                 }
             }

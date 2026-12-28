@@ -1,5 +1,5 @@
 use crate::{
-    App, TABS,
+    App, LibraryState, TABS,
     catalog::{self, Catalog, Hit},
     covers,
     desktop::Windows,
@@ -104,6 +104,13 @@ impl Session {
     pub fn init(&mut self, app: &App) {
         let demo = !matches!(self.backend, Backend::Live(_));
         app.set_demo(demo);
+        app.set_library_state(if demo {
+            LibraryState::Ready
+        } else {
+            LibraryState::Loading
+        });
+        // A missing profile permits offline edits only once the lookup has finished.
+        app.set_restoring_account(!demo);
         app.set_busy(!demo);
         app.set_message(
             if demo {
@@ -180,14 +187,7 @@ impl Session {
         }
     }
 
-    fn loaded(
-        &mut self,
-        windows: &Windows,
-        snapshot: AppResult<Snapshot>,
-        profile: Option<Profile>,
-    ) {
-        let app = &windows.main();
-        self.account(windows, profile);
+    fn load_library(&mut self, app: &App, snapshot: AppResult<Snapshot>) {
         match snapshot {
             Ok(snapshot) => {
                 self.owner = snapshot.owner;
@@ -199,13 +199,27 @@ impl Session {
                     .map(|edit| (edit.id, Arc::new(edit)))
                     .collect();
                 self.library.connect(app);
+                app.set_library_state(LibraryState::Ready);
                 app.set_message(last_sync_message(snapshot.last_sync.as_deref()));
             }
             Err(_) => {
                 self.owner = None;
-                app.set_message("Could not read the cached library. Check local storage.".into());
+                if app.get_library_ready() {
+                    app.set_message(
+                        "Could not read the cached library. Check local storage.".into(),
+                    );
+                } else {
+                    app.set_library_state(LibraryState::Failed);
+                    app.set_message(Default::default());
+                }
             }
         }
+    }
+
+    fn restore_account(&mut self, windows: &Windows, profile: Option<Profile>) {
+        let app = &windows.main();
+        self.account(windows, profile);
+        app.set_restoring_account(false);
         app.set_busy(false);
         self.permissions(app);
         self.refresh_catalog(windows);
@@ -267,7 +281,8 @@ impl Session {
         let find = &windows.find();
         let editor = &windows.editor();
         match event {
-            Event::Loaded(snapshot, profile) => self.loaded(windows, snapshot, profile),
+            Event::LibraryLoaded(snapshot) => self.load_library(app, snapshot),
+            Event::AccountRestored(profile) => self.restore_account(windows, profile),
             Event::Status(status) => app.set_message(status.into()),
             Event::Connected(result) => {
                 self.connecting = false;
@@ -292,7 +307,8 @@ impl Session {
                 self.permissions(app);
             }
             Event::Synced(result, snapshot, profile) => {
-                self.loaded(windows, snapshot, profile);
+                self.load_library(app, snapshot);
+                self.restore_account(windows, profile);
                 match result {
                     Ok(_) => app.set_full(false),
                     Err(error) => {
@@ -412,7 +428,7 @@ impl Session {
         }
         app.set_error(Default::default());
         match panel.as_str() {
-            "details" if !app.get_busy() && self.select(app, id, true) => {}
+            "details" if app.get_can_view_details() && self.select(app, id, true) => {}
             "editor" if app.get_can_edit() && self.sending == 0 && self.select(app, id, false) => {
                 app.set_panel(panel);
                 self.load_fields(app);
@@ -910,7 +926,8 @@ mod tests {
         let (ui, state) = Desktop::build(Session::live(send)).unwrap();
         ui.set_offscreen(true);
         ui.show().unwrap();
-        state.receive(Event::Loaded(Ok(snapshot(40)), Some(profile(7))));
+        state.receive(Event::LibraryLoaded(Ok(snapshot(40))));
+        state.receive(Event::AccountRestored(Some(profile(7))));
         (ui, state, jobs)
     }
 
@@ -1072,14 +1089,16 @@ mod tests {
         let winter = Local.with_ymd_and_hms(2025, 1, 15, 0, 15, 12).unwrap();
         let summer = Local.with_ymd_and_hms(2025, 7, 14, 23, 58, 34).unwrap();
         let cached = snapshot(format!("Last synced {} UTC", winter.naive_utc()));
-        state.receive(Event::Loaded(cached, Some(profile(7))));
+        state.receive(Event::LibraryLoaded(cached));
+        state.receive(Event::AccountRestored(Some(profile(7))));
         assert_eq!(app.get_message(), "Last synced 2025-01-15 00:15:12");
 
         let fresh = snapshot(format!("Last synced {} UTC", summer.naive_utc()));
         state.receive(Event::Synced(Ok(true), fresh, Some(profile(7))));
         assert_eq!(app.get_message(), "Last synced 2025-07-14 23:58:34");
 
-        state.receive(Event::Loaded(snapshot("previous".into()), Some(profile(7))));
+        state.receive(Event::LibraryLoaded(snapshot("previous".into())));
+        state.receive(Event::AccountRestored(Some(profile(7))));
         assert_eq!(app.get_message(), "previous");
     }
 

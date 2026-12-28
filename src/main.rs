@@ -48,13 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     frame::init()?;
-    // Finish any first-run migrations before starting the background loader.
-    let live = !cfg!(any(test, feature = "demo"));
-    let saved = live.then(storage::window_size).flatten();
-    let (ui, _desktop) = create_app()?;
-    let size = live.then(|| window::remember(ui.window(), saved));
+    let (ui, desktop) = create_app()?;
     ui.run()?;
-    if let Some(size) = size.and_then(|s| s.take()) {
+    if let Some(size) = desktop.pending_size.take() {
         storage::save_window_size(size);
     }
     Ok(())
@@ -71,6 +67,10 @@ fn create_app() -> Result<DesktopApp, slint::PlatformError> {
     let (send, mut events) = worker::start()
         .map_err(|_| slint::PlatformError::Other("Could not start sync worker".into()))?;
     let app = Desktop::build(Session::live(send))?;
+    // Use any results already available for the first frame, without waiting for I/O.
+    while let Ok(event) = events.try_recv() {
+        app.1.receive(event);
+    }
     let weak = Rc::downgrade(&app.1);
     slint::spawn_local(async move {
         while let Some(event) = events.recv().await {

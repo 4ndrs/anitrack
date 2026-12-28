@@ -1,7 +1,8 @@
-import { App, Anime } from "types.slint";
+import { App, Anime, LibraryState } from "types.slint";
 import { Action, Press, Field, Page } from "controls.slint";
 
 component Header inherits Rectangle {
+    in property <bool> show-status;
     background: #151f2e;
     height: 72px;
     private property <length> gap: self.width <= 600px ? 8px : 16px;
@@ -26,6 +27,7 @@ component Header inherits Rectangle {
         letter-spacing: -0.7px;
     }
     Text {
+        visible: root.show-status;
         x: root.width > 600px ? logo.x + 168px : logo.x + 44px;
         width: max(0px, account.x - root.gap - self.x);
         height: 54px;
@@ -48,7 +50,7 @@ component Header inherits Rectangle {
         x: parent.width - root.inset - 32px - root.gap - self.width;
         label: "Sync list";
         primary: true;
-        enabled: !App.demo && App.connected && App.editing-id == 0 && !App.busy && !App.sending && App.panel == "";
+        enabled: App.can-sync;
         clicked => { App.sync-list(); }
     }
 }
@@ -95,7 +97,8 @@ component FindButton inherits Press {
 component StatusTab inherits Press {
     in property <int> index;
     label: App.tabs[index];
-    width: counter.x + counter.preferred-width;
+    // Reserve room for four digits before the local counts arrive.
+    width: counter.x + max(26px, counter.preferred-width);
     height: 59px;
     enabled: App.panel == "";
     clicked => { App.select-tab(root.index); }
@@ -114,6 +117,7 @@ component StatusTab inherits Press {
         font-size: 11px;
         font-weight: 700;
         color: #71869b;
+        visible: App.library-ready;
         text: App.counts[root.index];
     }
 }
@@ -245,7 +249,7 @@ component Card inherits Rectangle {
     }
     details := Press {
         label: "View details for " + root.entry.title;
-        enabled: root.active && !App.busy;
+        enabled: root.active && App.can-view-details;
         clicked => { App.open("details", root.entry.id); }
     }
     Rectangle {
@@ -308,6 +312,13 @@ export component Library inherits Rectangle {
     // Reserve two lines for long titles. The drawer shows the full title.
     private property <length> stride: poster + 50px + (narrow ? 25px : 38px);
     private property <length> grid-top: tabs-top + 218px;
+    pure function card-x(index: int) -> length {
+        return root.inset + mod(index, root.columns) * (root.cell + root.gap);
+    }
+    pure function card-y(index: int) -> length {
+        return root.grid-top + floor(index / root.columns) * root.stride;
+    }
+
     // Keep one spare row on either side while scrolling. Indexing the model
     // here also bounds cover decoding to the cards near the viewport.
     private property <length> scrolled: -list.offset - grid-top;
@@ -315,6 +326,17 @@ export component Library inherits Rectangle {
     private property <int> end-row: max(0, ceil((scrolled + list.height) / stride) + 1);
     private property <int> first: first-row * columns;
     private property <int> card-count: max(0, min(App.rows.length, end-row * columns) - first);
+    // Count only the rows that fit in the viewport. Placeholders never scroll.
+    private property <bool> loading: App.library-state == LibraryState.loading;
+    private property <bool> delayed;
+    private property <int> placeholders: loading && delayed
+        ? columns * max(0, ceil((list.height - grid-top) / stride)) : 0;
+    Timer {
+        interval: 150ms;
+        running: root.loading && !root.delayed;
+        triggered => { root.delayed = true; }
+    }
+
     private property <bool> compact: list.offset + heading-center <= 28px;
     private property <int> tab: App.tab;
     private property <string> query: App.query;
@@ -328,12 +350,12 @@ export component Library inherits Rectangle {
         search.focus();
     }
 
-    Header { y: 0px; }
+    Header { y: 0px; show-status: !root.loading || root.delayed; }
     list := Page {
         y: 72px;
         height: parent.height - self.y;
         active: App.panel == "";
-        extent: root.grid-top + (App.rows.length == 0 ? 160px :
+        extent: root.loading ? self.height : root.grid-top + (App.rows.length == 0 ? 160px :
             ceil(App.rows.length / root.columns) * root.stride - (root.narrow ? 25px : 38px)) + root.top;
 
         Text {
@@ -352,11 +374,7 @@ export component Library inherits Rectangle {
             vertical-alignment: center;
             width: root.content;
             overflow: elide;
-            text: App.sending ? "Saving changes…"
-                : App.pending > 0 ? "Saved locally · \{App.pending} pending. Select Sync list to retry."
-                : !App.connected ? "Open Account to connect to AniList."
-                : !App.can-edit && !App.busy ? "Sync list to enable editing for this account."
-                : "";
+            text: App.library-notice;
             font-size: 15px;
             color: App.pending > 0 ? #ffbf65 : #71869b;
         }
@@ -391,21 +409,48 @@ export component Library inherits Rectangle {
             vertical-alignment: center;
             font-size: 12px;
             color: #71869b;
+            visible: App.library-ready;
             text: App.rows.length == 1 ? "1 title" : "\{App.rows.length} titles";
         }
-        if App.rows.length == 0: Rectangle {
+        if App.empty-title != "": Rectangle {
             x: root.inset;
             y: root.grid-top;
             width: root.content;
             height: 160px;
             border-radius: 6px;
             background: #151f2e;
-            Text { y: 60px; font-size: 16px; color: #c9d7e3; text: "Nothing here yet"; }
-            Text { y: 84px; font-size: 15px; color: #9fadbd; text: !App.connected ? "Connect your AniList account and sync your list." : "Try a different search or status."; }
+            Text {
+                y: 60px;
+                font-size: 16px;
+                color: #c9d7e3;
+                text: App.empty-title;
+            }
+            Text {
+                y: 84px;
+                font-size: 15px;
+                color: #9fadbd;
+                text: App.empty-hint;
+            }
+        }
+        for i in root.placeholders: Rectangle {
+            x: root.card-x(i);
+            y: root.card-y(i);
+            width: root.cell;
+            height: root.poster;
+            border-radius: 4px;
+            background: #151f2e;
+            Rectangle {
+                x: 0px;
+                y: parent.height + 12px;
+                width: parent.width * 0.72;
+                height: 12px;
+                border-radius: 3px;
+                background: #151f2e;
+            }
         }
         for i in root.card-count: Card {
-            x: root.inset + mod(i, root.columns) * (root.cell + root.gap);
-            y: root.grid-top + (root.first-row + floor(i / root.columns)) * root.stride;
+            x: root.card-x(root.first + i);
+            y: root.card-y(root.first + i);
             width: root.cell;
             poster-height: root.poster;
             entry: App.rows[root.first + i];
@@ -417,7 +462,7 @@ export component Library inherits Rectangle {
             y: max(root.tabs-top, -list.offset);
             width: root.content;
             compact: root.compact;
-            gap: root.narrow ? 20px : 30px;
+            gap: root.narrow ? 8px : 14px;
         }
         FindButton {
             x: root.inset + root.content - self.width;
