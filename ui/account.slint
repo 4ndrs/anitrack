@@ -41,7 +41,7 @@ component Profile inherits Rectangle {
         y: 114px;
         width: parent.width;
         label: "Connect another account";
-        enabled: root.active;
+        enabled: root.active && App.editing-id == 0;
         clicked => { App.switching = true; }
     }
     Eyebrow { x: 0px; y: 204px; text: "SYNC OPTIONS"; }
@@ -148,7 +148,7 @@ component Connect inherits Rectangle {
         x: parent.width - self.width;
         y: id.y + 57px;
         label: App.busy ? "Verifying…" : "Connect";
-        enabled: root.online && App.token != "";
+        enabled: root.online && App.editing-id == 0 && App.token != "";
         primary: true;
         clicked => { App.connect-account(); }
     }

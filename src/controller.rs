@@ -1,13 +1,15 @@
 use crate::{
     App, TABS,
     catalog::{self, Catalog, Hit},
-    covers, details,
+    covers,
+    desktop::Windows,
+    details,
     editor::{self, Editor, Intent},
     library::{Library, next_episode},
     storage::{self, AppResult, Entry},
     sync::Profile,
     tab_index,
-    worker::{Event, Job, Snapshot},
+    worker::{Event, Job, Link, Snapshot},
 };
 use serde_json::{Map, Value};
 use std::{rc::Rc, sync::Arc};
@@ -52,8 +54,6 @@ pub struct Session {
     editor_ticket: u64,
     closing_window: bool,
     connecting: bool,
-    // Both panels use the status picker, but their drafts are independent.
-    preview: Option<(i32, i32)>,
 }
 
 impl Session {
@@ -70,7 +70,6 @@ impl Session {
             editor_ticket: 0,
             closing_window: false,
             connecting: false,
-            preview: None,
         }
     }
 
@@ -124,7 +123,12 @@ impl Session {
                 if send.send(job).is_ok() {
                     return true;
                 }
-                app.set_message("Sync worker stopped. Restart AniTrack to retry.".into());
+                let message = "Sync worker stopped. Restart AniTrack to retry.".into();
+                if matches!(app.get_panel().as_str(), "editor" | "catalog") {
+                    app.set_error(message);
+                } else {
+                    app.set_message(message);
+                }
                 false
             }
             #[cfg(any(test, feature = "demo"))]
@@ -151,12 +155,21 @@ impl Session {
         app.set_account_name(name.into());
     }
 
-    fn account(&mut self, app: &App, profile: Option<Profile>) {
+    fn account(&mut self, windows: &Windows, profile: Option<Profile>) {
         if profile != self.profile {
+            let previous = self.user();
+            self.profile = profile;
+            windows.main().set_avatar(Default::default());
+            // A renamed account or new avatar still owns the same search.
+            if previous.is_some() && self.user() == previous {
+                return;
+            }
             self.search_ticket += 1;
             self.editor_ticket += 1;
             self.catalog = Catalog::default();
-            self.preview = None;
+            let app = windows.find();
+            app.set_error(Default::default());
+            app.set_selected(Default::default());
             app.set_catalog_query(Default::default());
             app.set_catalog(Default::default());
             app.set_catalog_feedback(Default::default());
@@ -164,13 +177,17 @@ impl Session {
             app.set_previewing(false);
             app.set_has_more(false);
             app.set_page(1);
-            app.set_avatar(Default::default());
-            self.profile = profile;
         }
     }
 
-    fn loaded(&mut self, app: &App, snapshot: AppResult<Snapshot>, profile: Option<Profile>) {
-        self.account(app, profile);
+    fn loaded(
+        &mut self,
+        windows: &Windows,
+        snapshot: AppResult<Snapshot>,
+        profile: Option<Profile>,
+    ) {
+        let app = &windows.main();
+        self.account(windows, profile);
         match snapshot {
             Ok(snapshot) => {
                 self.owner = snapshot.owner;
@@ -191,10 +208,15 @@ impl Session {
         }
         app.set_busy(false);
         self.permissions(app);
+        self.refresh_catalog(windows);
     }
 
     pub fn connect(&mut self, app: &App) {
-        if app.get_panel() != "account" || app.get_busy() || self.sending > 0 {
+        if app.get_panel() != "account"
+            || app.get_busy()
+            || app.get_editing_id() != 0
+            || self.sending > 0
+        {
             return;
         }
         let token = app.get_token();
@@ -221,16 +243,12 @@ impl Session {
             return;
         }
         app.set_error(Default::default());
-        self.send(
-            app,
-            Job::Browser(format!(
-                "https://anilist.co/api/v2/oauth/authorize?client_id={id}&response_type=token"
-            )),
-        );
+        self.send(app, Job::Browser(Link::Authorize(id.to_string())));
     }
 
     pub fn sync(&self, app: &App) {
         if app.get_busy()
+            || app.get_editing_id() != 0
             || self.sending > 0
             || self.profile.is_none()
             || !matches!(app.get_panel().as_str(), "" | "account")
@@ -244,16 +262,19 @@ impl Session {
         }
     }
 
-    pub fn receive(&mut self, app: &App, event: Event) {
+    pub fn receive(&mut self, windows: &Windows, event: Event) {
+        let app = &windows.main();
+        let find = &windows.find();
+        let editor = &windows.editor();
         match event {
-            Event::Loaded(snapshot, profile) => self.loaded(app, snapshot, profile),
+            Event::Loaded(snapshot, profile) => self.loaded(windows, snapshot, profile),
             Event::Status(status) => app.set_message(status.into()),
             Event::Connected(result) => {
                 self.connecting = false;
                 app.set_busy(false);
                 match result {
                     Ok(profile) => {
-                        self.account(app, Some(profile));
+                        self.account(windows, Some(profile));
                         app.set_switching(false);
                         app.set_full(false);
                         app.set_client_id(Default::default());
@@ -271,7 +292,7 @@ impl Session {
                 self.permissions(app);
             }
             Event::Synced(result, snapshot, profile) => {
-                self.loaded(app, snapshot, profile);
+                self.loaded(windows, snapshot, profile);
                 match result {
                     Ok(_) => app.set_full(false),
                     Err(error) => {
@@ -304,33 +325,52 @@ impl Session {
                     {
                         Rc::make_mut(entry).status = saved.status;
                     }
-                    self.library.refresh(app);
-                    if app.get_panel() == "details" && app.get_selected().id == edit.id {
-                        self.select(app, edit.id, true);
-                    }
+                    self.refresh_entry(windows, edit.id);
                 }
             }
             Event::Fields(ticket, id, result)
                 if self.editor_ticket == ticket
-                    && app.get_panel() == "editor"
-                    && app.get_selected().id == id =>
+                    && editor.get_panel() == "editor"
+                    && editor.get_selected().id == id =>
             {
-                self.fields(app, id, result)
+                if let Ok(data) = &result
+                    && app.get_panel() == "details"
+                    && app.get_selected().id == id
+                {
+                    // Older caches only acquire personal fields on the first edit.
+                    let mut row = app.get_selected();
+                    details::personal(&mut row, data);
+                    app.set_selected(row);
+                }
+                self.fields(editor, id, result)
             }
             Event::Results(ticket, result) if self.search_ticket == ticket => {
-                self.results(app, result)
+                self.results(find, result)
             }
             Event::Cover(ticket, id, data) if self.search_ticket == ticket => {
-                self.catalog.cover(app, id, data)
+                self.catalog.cover(find, id, data)
             }
-            Event::Added(result) => self.added(app, result),
-            Event::Deleted(id, result) => self.deleted(app, id, result),
+            Event::Added(result) if find.get_busy() => self.added(windows, result),
+            Event::Deleted(id, result) if editor.get_busy() && editor.get_selected().id == id => {
+                self.deleted(windows, id, result)
+            }
             Event::Avatar(url, data)
                 if self.profile.as_ref().and_then(|p| p.avatar_url.as_ref()) == Some(&url) =>
             {
                 app.set_avatar(covers::image(&data).unwrap_or_default());
             }
-            Event::BrowserFailed => app.set_error("Could not open your browser.".into()),
+            Event::BrowserFailed(Link::Authorize(_) | Link::Developer)
+                if app.get_panel() == "account" =>
+            {
+                app.set_error("Could not open your browser.".into())
+            }
+            Event::BrowserFailed(Link::Anime(id))
+                if find.get_panel() == "catalog"
+                    && find.get_previewing()
+                    && find.get_selected().id == id =>
+            {
+                find.set_error("Could not open your browser.".into())
+            }
             _ => {}
         }
     }
@@ -360,10 +400,7 @@ impl Session {
                 Backend::Demo { db, .. } => db.fields(id).ok(),
             }
             .unwrap_or_default();
-            row.notes = data["notes"].as_str().unwrap_or_default().into();
-            row.score = (data["scoreRaw"].as_f64().unwrap_or_default() / 10.)
-                .to_string()
-                .into();
+            details::personal(&mut row, &data);
         }
         app.set_selected(row);
         true
@@ -383,16 +420,8 @@ impl Session {
             }
             "account" if !app.get_busy() => self.avatar(app),
             "catalog" if !app.get_busy() && self.sending == 0 => {
-                app.set_previewing(false);
                 app.set_catalog_feedback(Default::default());
                 self.update_catalog(app);
-                if let Some((id, status)) = self.preview
-                    && let Some(hit) = self.catalog.hit(id)
-                {
-                    app.set_selected(hit.anime(&self.catalog.known));
-                    app.set_draft_status(status);
-                    app.set_previewing(true);
-                }
             }
             _ => return,
         }
@@ -415,7 +444,7 @@ impl Session {
                 if self.send(app, Job::Fields(self.editor_ticket, owner, id)) {
                     app.set_loading_fields(true);
                 } else {
-                    self.fields(app, id, Err("Worker unavailable".into()));
+                    app.set_fields_unavailable(true);
                 }
             }
             #[cfg(any(test, feature = "demo"))]
@@ -440,9 +469,6 @@ impl Session {
     }
 
     fn dismiss(&mut self, app: &App) {
-        if app.get_panel() == "catalog" && app.get_previewing() {
-            self.preview = Some((app.get_selected().id, app.get_draft_status()));
-        }
         if app.get_panel() == "catalog" && app.get_searching() {
             self.search_ticket += 1;
             app.set_searching(false);
@@ -452,7 +478,6 @@ impl Session {
             app.set_loading_fields(false);
             self.editor = None;
         }
-        app.set_previewing(false);
         app.set_panel(Default::default());
         app.set_error(Default::default());
         app.set_token(Default::default());
@@ -464,12 +489,18 @@ impl Session {
         if !app.get_confirm().is_empty() {
             return false;
         }
-        if self.connecting
+        if (self.connecting && (intent == Intent::Quit || app.get_panel() == "account"))
             || (app.get_busy() && matches!(app.get_panel().as_str(), "catalog" | "editor"))
         {
             return false;
         }
-        if intent == Intent::Delete && (self.editor.is_none() || !app.get_can_add()) {
+        if app.get_panel() != "editor" {
+            self.dismiss(app);
+            return true;
+        }
+        if intent == Intent::Delete
+            && (self.editor.is_none() || !app.get_can_add() || app.get_library_busy())
+        {
             return false;
         }
         let dirty = self.editor.as_ref().is_some_and(|e| e.dirty(app));
@@ -489,44 +520,55 @@ impl Session {
         true
     }
 
-    pub fn answer(&mut self, app: &App, yes: bool) {
+    // Return true only when the owner confirmed a pending quit.
+    pub fn answer(&mut self, windows: &Windows, yes: bool) -> bool {
+        let app = &windows.editor();
         let kind = app.get_confirm();
         let quit = std::mem::take(&mut self.closing_window);
         app.set_confirm(Default::default());
         if !yes {
-            return;
+            return false;
         }
         match kind.as_str() {
-            "delete" if self.editor.is_some() && app.get_can_add() => {
+            "delete"
+                if self.editor.is_some() && app.get_can_add() && !windows.main().get_busy() =>
+            {
                 let Some(user) = self.user() else {
-                    return;
+                    return false;
                 };
                 let id = app.get_selected().id;
                 match &mut self.backend {
                     Backend::Live(_) => {
                         if self.send(app, Job::Delete(user, id)) {
-                            app.set_busy(true);
+                            self.set_mutation_busy(windows, app, true);
                         }
                     }
                     #[cfg(any(test, feature = "demo"))]
                     Backend::Demo { db, .. } => {
                         let result = db.remove(id);
-                        self.deleted(app, id, result);
+                        self.deleted(windows, id, result);
                     }
                 }
             }
             "discard" => {
                 self.dismiss(app);
-                if quit {
-                    let _ = slint::quit_event_loop();
-                }
+                return quit;
             }
             _ => {}
         }
+        false
     }
 
-    fn deleted(&mut self, app: &App, id: i32, result: AppResult<()>) {
-        app.set_busy(false);
+    fn set_mutation_busy(&self, windows: &Windows, child: &App, busy: bool) {
+        let main = windows.main();
+        main.set_busy(busy);
+        child.set_busy(busy);
+        self.permissions(&main);
+    }
+
+    fn deleted(&mut self, windows: &Windows, id: i32, result: AppResult<()>) {
+        let app = &windows.editor();
+        self.set_mutation_busy(windows, app, false);
         if result.is_err() {
             app.set_error(
                 "Could not confirm deletion. Sync your list to check before trying again.".into(),
@@ -537,13 +579,17 @@ impl Session {
         self.library.pending.remove(&id);
         self.library.covers.remove(id);
         self.dismiss(app);
-        self.library.refresh(app);
-        self.update_catalog(app);
-        app.set_message("Entry removed".into());
+        self.refresh_entry(windows, id);
+        windows.main().set_message("Entry removed".into());
     }
 
-    pub fn step(&mut self, app: &App, id: i32, delta: i32) {
-        if !app.get_panel().is_empty() || !app.get_can_edit() {
+    pub fn step(&mut self, windows: &Windows, id: i32, delta: i32) {
+        let app = &windows.main();
+        if !app.get_panel().is_empty()
+            || !app.get_can_edit()
+            || app.get_busy()
+            || app.get_editing_id() == id
+        {
             return;
         }
         let Some(entry) = self.library.entry(id).cloned() else {
@@ -553,13 +599,18 @@ impl Session {
             return;
         };
         let changes = Map::from_iter([("progress".into(), progress.into())]);
-        if let Err(error) = self.submit(app, &entry, changes) {
+        if let Err(error) = self.submit(windows, &entry, changes) {
             app.set_message(error.to_string().into());
         }
     }
 
-    pub fn save(&mut self, app: &App) {
-        if app.get_busy() || !app.get_confirm().is_empty() || !app.get_can_edit() {
+    pub fn save(&mut self, windows: &Windows) {
+        let app = &windows.editor();
+        if app.get_busy()
+            || app.get_library_busy()
+            || !app.get_confirm().is_empty()
+            || !app.get_can_edit()
+        {
             return;
         }
         let Some(editor) = &self.editor else {
@@ -570,14 +621,20 @@ impl Session {
         };
         let result = editor
             .changes(app, entry.episodes)
-            .and_then(|changes| self.submit(app, &entry, changes));
+            .and_then(|changes| self.submit(windows, &entry, changes));
         match result {
             Ok(()) => self.dismiss(app),
             Err(error) => app.set_error(error.to_string().into()),
         }
     }
 
-    fn submit(&mut self, app: &App, entry: &Entry, changes: Map<String, Value>) -> AppResult<()> {
+    fn submit(
+        &mut self,
+        windows: &Windows,
+        entry: &Entry,
+        changes: Map<String, Value>,
+    ) -> AppResult<()> {
+        let app = &windows.main();
         if changes.is_empty() {
             return Ok(());
         }
@@ -603,8 +660,31 @@ impl Session {
                 self.permissions(app);
             }
         }
-        self.library.refresh(app);
+        self.refresh_entry(windows, entry.id);
         Ok(())
+    }
+
+    fn refresh_entry(&mut self, windows: &Windows, id: i32) {
+        let app = &windows.main();
+        self.library.refresh(app);
+        if app.get_panel() == "details"
+            && app.get_selected().id == id
+            && !self.select(app, id, true)
+        {
+            self.dismiss(app);
+        }
+        // A hidden window can defer progress changes until it reopens.
+        if windows.find().get_panel() == "catalog" || self.library.entry(id).is_none() {
+            self.refresh_catalog(windows);
+        }
+    }
+
+    fn refresh_catalog(&mut self, windows: &Windows) {
+        // Imports and deletions must reconcile retained remote hits even
+        // while Find is hidden. Otherwise a deleted hit can stay listed.
+        if !self.catalog.hits.is_empty() {
+            self.update_catalog(&windows.find());
+        }
     }
 
     fn update_catalog(&mut self, app: &App) {
@@ -617,7 +697,11 @@ impl Session {
     }
 
     pub fn search(&mut self, app: &App, delta: i32) {
-        if app.get_panel() != "catalog" || app.get_busy() || app.get_searching() {
+        if app.get_panel() != "catalog"
+            || app.get_busy()
+            || app.get_library_busy()
+            || app.get_searching()
+        {
             return;
         }
         let (term, page) = if delta == 0 {
@@ -638,7 +722,6 @@ impl Session {
         app.set_has_more(false);
         app.set_previewing(false);
         self.catalog.term = term.clone();
-        self.preview = None;
         self.catalog.hits.clear();
         self.update_catalog(app);
         match &self.backend {
@@ -698,8 +781,10 @@ impl Session {
         }
     }
 
-    pub fn add(&mut self, app: &App, id: i32) {
+    pub fn add(&mut self, windows: &Windows, id: i32) {
+        let app = &windows.find();
         if !app.get_can_add()
+            || app.get_library_busy()
             || app.get_busy()
             || app.get_panel() != "catalog"
             || !app.get_previewing()
@@ -723,7 +808,7 @@ impl Session {
         match &mut self.backend {
             Backend::Live(_) => {
                 if self.send(app, Job::Add(user, hit.media.clone(), status)) {
-                    app.set_busy(true);
+                    self.set_mutation_busy(windows, app, true);
                 }
             }
             #[cfg(any(test, feature = "demo"))]
@@ -732,14 +817,15 @@ impl Session {
                     let mut entry = entry.clone();
                     entry.status = status.into();
                     let result = db.insert(&entry, fields).map(|_| entry);
-                    self.added(app, result);
+                    self.added(windows, result);
                 }
             }
         }
     }
 
-    fn added(&mut self, app: &App, result: AppResult<Entry>) {
-        app.set_busy(false);
+    fn added(&mut self, windows: &Windows, result: AppResult<Entry>) {
+        let app = &windows.find();
+        self.set_mutation_busy(windows, app, false);
         let Ok(entry) = result else {
             app.set_error(
                 "Could not confirm the addition. Sync your list to check before trying again."
@@ -751,26 +837,32 @@ impl Session {
         self.library
             .entries
             .sort_by_cached_key(|e| e.title.to_ascii_lowercase());
-        self.library.refresh(app);
+        self.library.refresh(&windows.main());
         self.update_catalog(app);
         app.set_catalog_feedback("Added to your list.".into());
     }
 
-    pub fn view(&mut self, app: &App, id: i32) {
+    pub fn view(&mut self, windows: &Windows, id: i32) -> bool {
+        let app = &windows.find();
+        let main = &windows.main();
         if app.get_panel() != "catalog"
             || app.get_busy()
+            || main.get_busy()
+            || !main.get_panel().is_empty()
             || !self.catalog.known.contains_key(&i64::from(id))
         {
-            return;
+            return false;
         }
         if let Some(entry) = self.library.entries.iter().find(|entry| {
             serde_json::from_str::<Value>(&entry.details).is_ok_and(|media| media["id"] == id)
         }) {
-            app.set_tab(tab_index(&entry.status));
-            app.set_query(entry.title.as_str().into());
+            main.set_tab(tab_index(&entry.status));
+            main.set_query(entry.title.as_str().into());
             self.dismiss(app);
-            self.library.refresh(app);
+            self.library.refresh(main);
+            return true;
         }
+        false
     }
 }
 
@@ -790,9 +882,13 @@ fn cached_library_requires_an_owner_and_rejects_a_different_account() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AppWindow, storage::Edit};
+    use crate::{
+        AppWindow,
+        desktop::{Desktop, View},
+        storage::Edit,
+    };
     use serde_json::json;
-    use slint::{ComponentHandle, Model};
+    use slint::{ComponentHandle, Model, platform::WindowEvent};
 
     fn profile(id: i64) -> Profile {
         Profile {
@@ -806,16 +902,20 @@ mod tests {
     // reach a credential store, a database connection, or the network.
     fn session() -> (
         AppWindow,
-        Session,
+        Rc<Desktop>,
         tokio::sync::mpsc::UnboundedReceiver<Job>,
     ) {
         crate::headless::setup_controller_test();
-        let ui = AppWindow::new().unwrap();
-        let app = ui.global::<App>();
         let (send, jobs) = tokio::sync::mpsc::unbounded_channel();
-        let mut state = Session::live(send);
-        state.init(&app);
-        let snapshot = Snapshot {
+        let (ui, state) = Desktop::build(Session::live(send)).unwrap();
+        ui.set_offscreen(true);
+        ui.show().unwrap();
+        state.receive(Event::Loaded(Ok(snapshot(40)), Some(profile(7))));
+        (ui, state, jobs)
+    }
+
+    fn snapshot(media_id: i64) -> Snapshot {
+        Snapshot {
             entries: vec![Entry {
                 id: 10,
                 status: "COMPLETED".into(),
@@ -824,21 +924,139 @@ mod tests {
                 episodes: Some(1),
                 cover_url: None,
                 cover_data: None,
-                details: json!({"id":40,"title":{"romaji":"Morning"}}).to_string(),
+                details: json!({"id":media_id,"title":{"romaji":"Morning"}}).to_string(),
             }],
             owner: Some(7),
             pending: vec![],
             last_sync: None,
+        }
+    }
+
+    fn preview_remote(
+        ui: &AppWindow,
+        desktop: &Desktop,
+        jobs: &mut tokio::sync::mpsc::UnboundedReceiver<Job>,
+    ) -> crate::PanelWindow {
+        ui.global::<App>().invoke_open("catalog".into(), 0);
+        let find = desktop.child(View::Find).unwrap();
+        let search = find.global::<App>();
+        search.set_catalog_query("Night".into());
+        search.invoke_search_catalog();
+        let Job::Search(ticket, Some(7), _, 1) = jobs.try_recv().unwrap() else {
+            panic!()
         };
-        state.receive(&app, Event::Loaded(Ok(snapshot), Some(profile(7))));
-        (ui, state, jobs)
+        let hit =
+            json!({"id":42,"title":{"romaji":"Night"},"mediaListEntry":{"status":"COMPLETED"}});
+        desktop.receive(Event::Results(ticket, Ok((vec![hit], false))));
+        search.invoke_preview(42);
+        assert!(search.get_selected().listed && !search.get_selected().local);
+        find
+    }
+
+    #[test]
+    fn same_account_sync_keeps_search_and_refreshes_the_preview() {
+        let (ui, desktop, mut jobs) = session();
+        let app = ui.global::<App>();
+        let find = preview_remote(&ui, &desktop, &mut jobs);
+        let search = find.global::<App>();
+        app.invoke_sync_list();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+        let renamed = Profile {
+            name: Some("Renamed".into()),
+            ..profile(7)
+        };
+        desktop.receive(Event::Synced(Ok(true), Ok(snapshot(42)), Some(renamed)));
+        assert_eq!(app.get_account_name(), "Renamed");
+        assert_eq!(search.get_catalog_query(), "Night");
+        assert!(search.get_previewing() && search.get_selected().local);
+    }
+
+    #[test]
+    fn hidden_search_tracks_import_then_deletion_of_a_remote_entry() {
+        let (ui, desktop, mut jobs) = session();
+        let app = ui.global::<App>();
+        let find = preview_remote(&ui, &desktop, &mut jobs);
+        let search = find.global::<App>();
+        search.invoke_close();
+        app.invoke_sync_list();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+        desktop.receive(Event::Synced(Ok(true), Ok(snapshot(42)), Some(profile(7))));
+        app.invoke_open("editor".into(), 10);
+        let Job::Fields(ticket, 7, 10) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        desktop.receive(Event::Fields(ticket, 10, Ok(json!({}))));
+        desktop
+            .child(View::Editor)
+            .unwrap()
+            .global::<App>()
+            .invoke_remove();
+        desktop
+            .child(View::Prompt)
+            .unwrap()
+            .global::<App>()
+            .invoke_answer(true);
+        assert!(matches!(jobs.try_recv(), Ok(Job::Delete(7, 10))));
+        desktop.receive(Event::Deleted(10, Ok(())));
+        app.invoke_open("catalog".into(), 0);
+        assert!(search.get_previewing());
+        assert!(!search.get_selected().listed);
+    }
+
+    #[test]
+    fn arriving_editor_fields_also_fill_the_open_details_drawer() {
+        let (ui, desktop, mut jobs) = session();
+        let app = ui.global::<App>();
+        app.invoke_open("editor".into(), 10);
+        let Job::Fields(ticket, 7, 10) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        app.invoke_open("details".into(), 10);
+        assert!(app.get_selected().notes.is_empty());
+        desktop.receive(Event::Fields(
+            ticket,
+            10,
+            Ok(json!({"notes":"New note","scoreRaw":85})),
+        ));
+        assert_eq!(app.get_selected().notes, "New note");
+        assert_eq!(app.get_selected().score, "8.5");
+    }
+
+    #[test]
+    fn worker_errors_reach_the_window_that_requested_the_job() {
+        let (ui, desktop, jobs) = session();
+        drop(jobs);
+        let app = ui.global::<App>();
+        app.invoke_open("catalog".into(), 0);
+        let find = desktop.child(View::Find).unwrap();
+        let search = find.global::<App>();
+        search.set_catalog_query("Night".into());
+        search.invoke_search_catalog();
+        assert!(!search.get_searching() && search.get_error().contains("Restart"));
+        app.invoke_open("editor".into(), 10);
+        let editor = desktop.child(View::Editor).unwrap();
+        let draft = editor.global::<App>();
+        assert!(draft.get_fields_unavailable() && draft.get_error().contains("Restart"));
+    }
+
+    #[test]
+    fn a_late_browser_failure_does_not_cover_a_new_search() {
+        let (ui, desktop, mut jobs) = session();
+        let find = preview_remote(&ui, &desktop, &mut jobs);
+        let search = find.global::<App>();
+        search.invoke_visit(42);
+        assert!(matches!(jobs.try_recv(), Ok(Job::Browser(Link::Anime(42)))));
+        search.set_catalog_query("Dawn".into());
+        search.invoke_search_catalog();
+        desktop.receive(Event::BrowserFailed(Link::Anime(42)));
+        assert!(search.get_searching() && search.get_error().is_empty());
     }
 
     #[test]
     fn last_sync_uses_local_time_at_startup_and_after_sync() {
         use chrono::{Local, TimeZone};
 
-        let (ui, mut state, _) = session();
+        let (ui, state, _) = session();
         let app = ui.global::<App>();
         assert_eq!(app.get_message(), "Not synced yet");
         let snapshot = |stamp| {
@@ -854,24 +1072,25 @@ mod tests {
         let winter = Local.with_ymd_and_hms(2025, 1, 15, 0, 15, 12).unwrap();
         let summer = Local.with_ymd_and_hms(2025, 7, 14, 23, 58, 34).unwrap();
         let cached = snapshot(format!("Last synced {} UTC", winter.naive_utc()));
-        state.receive(&app, Event::Loaded(cached, Some(profile(7))));
+        state.receive(Event::Loaded(cached, Some(profile(7))));
         assert_eq!(app.get_message(), "Last synced 2025-01-15 00:15:12");
 
         let fresh = snapshot(format!("Last synced {} UTC", summer.naive_utc()));
-        state.receive(&app, Event::Synced(Ok(true), fresh, Some(profile(7))));
+        state.receive(Event::Synced(Ok(true), fresh, Some(profile(7))));
         assert_eq!(app.get_message(), "Last synced 2025-07-14 23:58:34");
 
-        state.receive(
-            &app,
-            Event::Loaded(snapshot("previous".into()), Some(profile(7))),
-        );
+        state.receive(Event::Loaded(snapshot("previous".into()), Some(profile(7))));
         assert_eq!(app.get_message(), "previous");
     }
 
     #[test]
     fn pending_upload_failure_or_superseded_ack_keeps_the_latest_edit() {
-        let (ui, mut state, _) = session();
-        let app = ui.global::<App>();
+        crate::headless::setup_controller_test();
+        let windows = Windows::new().unwrap();
+        let app = windows.main();
+        let (send, _) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = Session::live(send);
+        state.init(&app);
         let old = Arc::new(Edit {
             id: 10,
             user_id: 7,
@@ -882,10 +1101,10 @@ mod tests {
         state.library.pending.insert(10, latest.clone());
         state.sending = 2;
         state.library.refresh(&app);
-        state.receive(&app, Event::Uploaded(Arc::downgrade(&old), Ok(None)));
+        state.receive(&windows, Event::Uploaded(Arc::downgrade(&old), Ok(None)));
         assert!(app.get_sending());
         state.receive(
-            &app,
+            &windows,
             Event::Uploaded(Arc::downgrade(&latest), Err("offline".into())),
         );
         assert!(!app.get_sending());
@@ -895,79 +1114,156 @@ mod tests {
 
     #[test]
     fn switching_accounts_locks_edits_and_rejects_late_catalog_results() {
-        let (ui, mut state, mut jobs) = session();
+        let (ui, desktop, mut jobs) = session();
         let app = ui.global::<App>();
-        state.open(&app, "catalog".into(), 0);
-        app.set_catalog_query("Night".into());
-        state.search(&app, 0);
+        app.invoke_open("catalog".into(), 0);
+        let find = desktop.child(View::Find).unwrap();
+        let search = find.global::<App>();
+        search.set_catalog_query("Night".into());
+        search.invoke_search_catalog();
         let Job::Search(ticket, Some(7), _, 1) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        state.close(&app, Intent::Close);
-        state.receive(&app, Event::Connected(Ok(profile(8))));
-        state.receive(
-            &app,
-            Event::Results(
-                ticket,
-                Ok((vec![json!({"id":4,"title":{"romaji":"Night"}})], false)),
-            ),
-        );
-        assert_eq!(app.get_catalog().row_count(), 0);
-        assert!(app.get_catalog_query().is_empty());
+        app.invoke_open("account".into(), 0);
+        app.set_token("test-only".into());
+        app.invoke_connect_account();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Connect(_))));
+        desktop.receive(Event::Connected(Ok(profile(8))));
+        desktop.receive(Event::Results(
+            ticket,
+            Ok((vec![json!({"id":4,"title":{"romaji":"Night"}})], false)),
+        ));
+        assert_eq!(search.get_catalog().row_count(), 0);
+        assert!(search.get_catalog_query().is_empty());
         assert!(!app.get_can_add() && !app.get_can_edit());
-        state.open(&app, "editor".into(), 10);
-        assert!(app.get_panel().is_empty());
+        app.invoke_close();
+        app.invoke_open("editor".into(), 10);
+        assert!(desktop.child(View::Editor).is_none());
         assert!(jobs.try_recv().is_err());
     }
 
     #[test]
     fn editor_cannot_replace_the_catalog_status_or_cancel_retained_covers() {
-        let (ui, mut state, mut jobs) = session();
+        let (ui, desktop, mut jobs) = session();
         let app = ui.global::<App>();
-        state.open(&app, "catalog".into(), 0);
-        app.set_catalog_query("Night".into());
-        state.search(&app, 0);
+        app.invoke_open("catalog".into(), 0);
+        let find = desktop.child(View::Find).unwrap();
+        let search = find.global::<App>();
+        search.set_catalog_query("Night".into());
+        search.invoke_search_catalog();
         let Job::Search(ticket, Some(7), _, 1) = jobs.try_recv().unwrap() else {
             panic!()
         };
         let hit = json!({"id":42,"title":{"romaji":"Night"},"mediaListEntry":null});
-        state.receive(&app, Event::Results(ticket, Ok((vec![hit], false))));
-        state.preview(&app, 42);
-        state.close(&app, Intent::Close);
-        state.open(&app, "editor".into(), 10);
+        desktop.receive(Event::Results(ticket, Ok((vec![hit], false))));
+        search.invoke_preview(42);
+        search.invoke_close();
+        app.invoke_open("editor".into(), 10);
         let Job::Fields(stale, 7, 10) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        state.close(&app, Intent::Close);
-        state.open(&app, "editor".into(), 10);
+        desktop
+            .child(View::Editor)
+            .unwrap()
+            .global::<App>()
+            .invoke_close();
+        app.invoke_open("editor".into(), 10);
+        let editor = desktop.child(View::Editor).unwrap();
+        let draft = editor.global::<App>();
         let Job::Fields(current, 7, 10) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        state.receive(&app, Event::Fields(stale, 10, Ok(json!({"notes":"stale"}))));
-        assert!(app.get_loading_fields());
-        state.receive(
-            &app,
-            Event::Fields(current, 10, Ok(json!({"notes":"correct"}))),
-        );
-        assert_eq!(app.get_draft_status(), tab_index("COMPLETED"));
-        assert_eq!(app.get_draft_notes(), "correct");
-        app.set_draft_notes("draft".into());
-        assert!(!state.close(&app, Intent::Quit));
-        assert_eq!(app.get_confirm(), "discard");
-        state.answer(&app, false);
-        assert_eq!(app.get_draft_notes(), "draft");
-        state.close(&app, Intent::Close);
-        state.answer(&app, true);
+        desktop.receive(Event::Fields(stale, 10, Ok(json!({"notes":"stale"}))));
+        assert!(draft.get_loading_fields());
+        desktop.receive(Event::Fields(current, 10, Ok(json!({"notes":"correct"}))));
+        assert_eq!(draft.get_draft_status(), tab_index("COMPLETED"));
+        assert_eq!(draft.get_draft_notes(), "correct");
+        draft.set_draft_notes("draft".into());
+        ui.window().dispatch_event(WindowEvent::CloseRequested);
+        assert_eq!(draft.get_confirm(), "discard");
+        desktop
+            .child(View::Prompt)
+            .unwrap()
+            .global::<App>()
+            .invoke_answer(false);
+        assert_eq!(draft.get_draft_notes(), "draft");
+        draft.invoke_close();
+        desktop
+            .child(View::Prompt)
+            .unwrap()
+            .global::<App>()
+            .invoke_answer(true);
         let image = crate::fixtures::library().remove(0).0.cover_data.unwrap();
-        state.receive(&app, Event::Cover(ticket, 42, image));
-        state.open(&app, "catalog".into(), 0);
-        assert!(app.get_selected().cover.size().width > 0);
-        assert_eq!(app.get_draft_status(), tab_index("PLANNING"));
-        state.add(&app, 42);
+        desktop.receive(Event::Cover(ticket, 42, image));
+        app.invoke_open("catalog".into(), 0);
+        let find = desktop.child(View::Find).unwrap();
+        let search = find.global::<App>();
+        assert!(search.get_selected().cover.size().width > 0);
+        assert_eq!(search.get_draft_status(), tab_index("PLANNING"));
+        search.invoke_add(42);
         assert!(matches!(jobs.try_recv(), Ok(Job::Add(7, _, "PLANNING"))));
-        assert!(!state.close(&app, Intent::Close));
-        state.receive(&app, Event::Added(Err("offline".into())));
-        assert_eq!(state.library.entries.len(), 1);
-        assert!(!app.get_selected().listed);
+        search.invoke_close();
+        assert!(find.window().is_visible());
+        ui.window().dispatch_event(WindowEvent::CloseRequested);
+        assert!(ui.window().is_visible());
+        desktop.receive(Event::Added(Err("offline".into())));
+        assert_eq!(app.get_counts().row_data(1), Some(1));
+        assert!(!search.get_selected().listed);
+        assert!(!search.get_error().is_empty() && app.get_error().is_empty());
+    }
+
+    #[test]
+    fn editor_blocks_account_changes_while_loading_and_keeps_drafts_on_delete_failure() {
+        let (ui, desktop, mut jobs) = session();
+        let app = ui.global::<App>();
+        app.invoke_open("editor".into(), 10);
+        let editor = desktop.child(View::Editor).unwrap();
+        let draft = editor.global::<App>();
+        let Job::Fields(ticket, 7, 10) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        app.invoke_sync_list();
+        app.invoke_open("account".into(), 0);
+        app.set_token("test-only".into());
+        app.invoke_connect_account();
+        assert!(jobs.try_recv().is_err());
+        app.invoke_close();
+        desktop.receive(Event::Fields(ticket, 10, Err("offline".into())));
+        assert!(draft.get_fields_unavailable());
+        draft.invoke_retry_fields();
+        let Job::Fields(retry, 7, 10) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_ne!(ticket, retry);
+        desktop.receive(Event::Fields(retry, 10, Ok(json!({"notes":"prior"}))));
+        draft.set_draft_notes("keep this change".into());
+        app.invoke_sync_list();
+        app.invoke_step(10, -1);
+        assert!(jobs.try_recv().is_err());
+        draft.invoke_remove();
+        let prompt = desktop.child(View::Prompt).unwrap();
+        prompt.global::<App>().invoke_answer(true);
+        assert!(matches!(jobs.try_recv(), Ok(Job::Delete(7, 10))));
+        draft.invoke_close();
+        ui.window().dispatch_event(WindowEvent::CloseRequested);
+        assert!(ui.window().is_visible() && editor.window().is_visible());
+        desktop.receive(Event::Deleted(10, Err("offline".into())));
+        assert_eq!(draft.get_draft_notes(), "keep this change");
+        assert!(!draft.get_error().is_empty() && app.get_error().is_empty());
+        assert_eq!(app.get_counts().row_data(1), Some(1));
+        assert!(!draft.get_busy() && !app.get_busy());
+
+        draft.invoke_remove();
+        desktop
+            .child(View::Prompt)
+            .unwrap()
+            .global::<App>()
+            .invoke_answer(true);
+        assert!(matches!(jobs.try_recv(), Ok(Job::Delete(7, 10))));
+        desktop.receive(Event::Deleted(10, Ok(())));
+        assert_eq!(app.get_counts().row_data(1), Some(0));
+        assert!(!editor.window().is_visible());
+        app.invoke_sync_list();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
     }
 }

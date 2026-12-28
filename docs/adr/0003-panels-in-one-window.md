@@ -1,5 +1,7 @@
 # Show Find anime and the entry editor in one window
 
+Superseded by [0004](0004-independent-windows.md).
+
 This decision supersedes [0001](0001-native-find-anime.md) and
 [0002](0002-editor-and-confirmation-lifetimes.md).
 

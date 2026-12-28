@@ -2,6 +2,8 @@ import { App, Anime } from "types.slint";
 import { CloseButton } from "controls.slint";
 import { Library } from "library.slint";
 import { Panels } from "panels.slint";
+import { Catalog } from "catalog.slint";
+import { Editor, Confirmation } from "editor.slint";
 export { App, Anime }
 export { Calendar, CalendarDate } from "date-field.slint";
 
@@ -16,7 +18,7 @@ export component AppWindow inherits Window {
     min-width: 480px;
     min-height: 480px;
     forward-focus: keys;
-    // Restore keyboard shortcuts when the focused dialog control goes away.
+    // Restore keyboard shortcuts when the focused drawer control goes away.
     private property <string> panel: App.panel;
     changed panel => { if self.panel == "" { keys.focus(); } }
 
@@ -26,7 +28,7 @@ export component AppWindow inherits Window {
         Menu {
             title: "Window";
             MenuItem { title: "Close Window"; activated => { root.close(); } }
-            MenuItem { role: quit; title: "Quit AniTrack"; activated => { root.close(); } }
+            MenuItem { role: MenuItemRole.quit; title: "Quit AniTrack"; activated => { root.close(); } }
         }
     }
 
@@ -45,9 +47,7 @@ export component AppWindow inherits Window {
                 return accept;
             }
             if (event.text == Key.Escape) {
-                if (App.confirm != "") {
-                    App.answer(false);
-                } else if (App.panel != "") {
+                if (App.panel != "") {
                     App.close();
                 } else {
                     App.query = "";
@@ -58,14 +58,71 @@ export component AppWindow inherits Window {
         }
         library := Library {}
         Panels {}
-        // Keep the window close button reachable beside the editor on wide screens.
-        if App.panel == "" || (App.panel == "editor" && root.width >= 880px): CloseButton {
+        if App.panel == "": CloseButton {
             drawer: true;
             label: "Close window";
             x: root.width - self.width - (root.width <= 600px ? 8px : root.width <= 700px ? 20px : 16px);
             y: 20px;
-            enabled: App.confirm == "";
             clicked => { root.close(); }
         }
+    }
+}
+
+export enum View { editor, find, prompt }
+
+// Each instance owns a real desktop window with its own selection and focus.
+export component PanelWindow inherits Window {
+    callback quit();
+    callback show-prompt();
+    in property <View> view: View.editor;
+    private property <bool> prompt: view == View.prompt;
+    private property <bool> editor: view == View.editor && App.panel == "editor";
+    private property <bool> search: view == View.find && App.panel == "catalog";
+    title: prompt ? App.confirm-title : view == View.find ? "Find anime" : "Edit · " + App.selected.title;
+    icon: @image-url("../packaging/icons/anitrack.svg");
+    no-frame: Platform.os == OperatingSystemType.linux;
+    resize-border-width: 6px;
+    background: #101b29;
+    out property <length> initial-width: prompt ? 460px : view == View.find ? 940px : 760px;
+    out property <length> initial-height: prompt ? 218px : view == View.find ? 710px : 650px;
+    preferred-width: initial-width;
+    preferred-height: initial-height;
+    // Matching limits let tiling compositors recognize the small prompt as a dialog.
+    min-width: prompt ? initial-width : 480px;
+    min-height: prompt ? initial-height : 440px;
+    max-width: prompt ? initial-width : 32767px;
+    max-height: prompt ? initial-height : 32767px;
+    forward-focus: keys;
+
+    // AppKit selects a separate menu when each window gains focus. Its
+    // default Quit action would skip AniTrack's dirty-draft check.
+    in property <bool> offscreen;
+    if Platform.os == OperatingSystemType.macos && !offscreen: MenuBar {
+        Menu {
+            title: "Window";
+            MenuItem { title: "Close Window"; activated => { App.close(); } }
+            MenuItem { role: MenuItemRole.quit; title: "Quit AniTrack"; activated => { root.quit(); } }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && event.text == "q" {
+                root.quit();
+                return accept;
+            }
+            if event.text == Key.Escape || (event.modifiers.control && event.text == "w") {
+                App.close();
+                return accept;
+            }
+            return reject;
+        }
+        if root.search: Catalog {}
+        if root.editor: Editor {}
+        if root.editor && App.confirm != "": Rectangle {
+            background: #02081173;
+            TouchArea { clicked => { root.show-prompt(); } }
+        }
+        if root.prompt: Confirmation {}
     }
 }

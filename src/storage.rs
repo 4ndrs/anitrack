@@ -33,11 +33,16 @@ struct Setting {
 }
 
 fn connection() -> AppResult<SqliteConnection> {
-    let dirs = directories::ProjectDirs::from("", "", "anitrack")
-        .ok_or("Could not find app data directory")?;
-    std::fs::create_dir_all(dirs.data_dir())?;
-    let path = dirs.data_dir().join("anitrack.sqlite3");
-    let mut conn = SqliteConnection::establish(path.to_str().ok_or("Invalid database path")?)?;
+    // Even tests exercising the live controller must never open the user's library.
+    let mut conn = if cfg!(test) {
+        SqliteConnection::establish(":memory:")?
+    } else {
+        let dirs = directories::ProjectDirs::from("", "", "anitrack")
+            .ok_or("Could not find app data directory")?;
+        std::fs::create_dir_all(dirs.data_dir())?;
+        let path = dirs.data_dir().join("anitrack.sqlite3");
+        SqliteConnection::establish(path.to_str().ok_or("Invalid database path")?)?
+    };
     conn.run_pending_migrations(MIGRATIONS)
         .map_err(|e| e.to_string())?;
     Ok(conn)

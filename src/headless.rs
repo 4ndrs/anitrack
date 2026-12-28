@@ -9,14 +9,16 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
     ComponentHandle, LogicalPosition, Model, ModelExt, PhysicalSize, Rgb8Pixel, SharedString,
+    Window,
 };
 
-use crate::{App, AppWindow, create_with_fixtures, fixtures};
+use crate::desktop::{Desktop, View};
+use crate::{App, AppWindow, PanelWindow, create_with_fixtures, fixtures};
 
 const DESKTOP: PhysicalSize = PhysicalSize::new(1280, 800);
 const NARROW: PhysicalSize = PhysicalSize::new(560, 800);
 const LONG_TITLE: &str = "Paper Train 0001 and the Station Beyond the Mountain Where Every Letter Finds Its Way Home Before the First Snow";
-// Targets are in logical pixels relative to the 1280 × 800 content area.
+// Library targets are relative to its 1280 × 800 content area.
 const WATCHING: (f32, f32) = (80., 220.);
 const COMPLETED: (f32, f32) = (194., 220.);
 const SEARCH: (f32, f32) = (140., 343.);
@@ -34,32 +36,36 @@ const SCROLLBAR_END: (f32, f32) = (
     793.,
 );
 const PINNED_FIND: (f32, f32) = (1210., 100.);
-const EDITOR_STATUS: (f32, f32) = (360., 292.);
-const EDITOR_NOTES: (f32, f32) = (360., 510.);
-const KEEP_EDITING: (f32, f32) = (614., 438.);
-const DISCARD: (f32, f32) = (756., 438.);
-const SAVE: (f32, f32) = (944., 678.);
 const FIND: (f32, f32) = (1160., 135.);
-const CATALOG_FIRST_RESULT: (f32, f32) = (286., 250.);
-const CATALOG_ADD: (f32, f32) = (1020., 494.);
 const ACCOUNT: (f32, f32) = (1062., 36.);
-const CLOSE_WINDOW: (f32, f32) = (1248., 36.);
 const REFRESH_DETAILS: (f32, f32) = (40., 348.);
 const SWITCH_ACCOUNT: (f32, f32) = (210., 225.);
-const DELETE: (f32, f32) = (315., 677.);
-const EDITOR_SCORE: (f32, f32) = (630., 292.);
-const START_DATE: (f32, f32) = (360., 384.);
-const FINISH_DATE: (f32, f32) = (630., 384.);
+// Child window targets use the sizes selected in OffscreenApp::panel.
+const EDITOR_STATUS: (f32, f32) = (100., 217.);
+const EDITOR_NOTES: (f32, f32) = (100., 435.);
+const EDITOR_CLOSE: (f32, f32) = (730., 28.);
+const EDITOR_SCORE: (f32, f32) = (370., 217.);
+const START_DATE: (f32, f32) = (100., 309.);
+const FINISH_DATE: (f32, f32) = (370., 309.);
+const SAVE: (f32, f32) = (684., 603.);
+const DELETE: (f32, f32) = (55., 602.);
+const CATALOG_FIRST_RESULT: (f32, f32) = (116., 202.);
+const CATALOG_ADD: (f32, f32) = (850., 446.);
+const KEEP_EDITING: (f32, f32) = (225., 174.);
+const CONFIRM_ACTION: (f32, f32) = (399., 174.);
 
 struct OffscreenPlatform {
-    window: Rc<MinimalSoftwareWindow>,
+    main_window: RefCell<Option<Rc<MinimalSoftwareWindow>>>,
     clock: Rc<Cell<Duration>>,
     clipboard: RefCell<Option<String>>,
 }
 
 impl Platform for OffscreenPlatform {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
-        Ok(self.window.clone())
+        Ok(self
+            .main_window
+            .take()
+            .unwrap_or_else(|| MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer)))
     }
 
     fn duration_since_start(&self) -> Duration {
@@ -84,7 +90,7 @@ pub(crate) fn setup_controller_test() -> (Rc<MinimalSoftwareWindow>, Rc<Cell<Dur
     let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
     let clock = Rc::new(Cell::new(Duration::ZERO));
     slint::platform::set_platform(Box::new(OffscreenPlatform {
-        window: window.clone(),
+        main_window: RefCell::new(Some(window.clone())),
         clock: clock.clone(),
         clipboard: RefCell::default(),
     }))
@@ -95,6 +101,7 @@ pub(crate) fn setup_controller_test() -> (Rc<MinimalSoftwareWindow>, Rc<Cell<Dur
 
 struct OffscreenApp {
     ui: AppWindow,
+    desktop: Rc<Desktop>,
     window: Rc<MinimalSoftwareWindow>,
     clock: Rc<Cell<Duration>>,
     size: PhysicalSize,
@@ -107,9 +114,11 @@ impl OffscreenApp {
         Self::build(|| create_with_fixtures(fixtures::library()))
     }
 
-    fn build(build_ui: impl FnOnce() -> Result<AppWindow, slint::PlatformError>) -> Self {
+    fn build(
+        build_ui: impl FnOnce() -> Result<(AppWindow, Rc<Desktop>), slint::PlatformError>,
+    ) -> Self {
         let (window, clock) = setup_controller_test();
-        let ui = build_ui().expect("build test component");
+        let (ui, desktop) = build_ui().expect("build test component");
         ui.set_offscreen(true);
         // Keep the in-memory controller and render controls as they appear in production.
         let state = ui.global::<App>();
@@ -129,6 +138,7 @@ impl OffscreenApp {
         }
         let mut app = Self {
             ui,
+            desktop,
             window,
             clock,
             size: DESKTOP,
@@ -164,58 +174,23 @@ impl OffscreenApp {
         self.frame(400);
     }
 
-    fn move_to(&self, (x, y): (f32, f32)) {
-        self.ui.window().dispatch_event(WindowEvent::PointerMoved {
-            position: LogicalPosition::new(x, y),
-        });
+    fn panel(&self, view: View) -> PanelWindow {
+        let panel = self.desktop.child(view).expect("open child window");
+        let size = match view {
+            View::Find => PhysicalSize::new(940, 710),
+            View::Editor => PhysicalSize::new(760, 650),
+            View::Prompt => PhysicalSize::new(460, 218),
+        };
+        panel.window().set_size(size);
+        panel
+            .window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        panel
     }
 
-    fn click(&self, (x, y): (f32, f32)) {
-        self.move_to((x, y));
-        let position = LogicalPosition::new(x, y);
-        let button = PointerEventButton::Left;
-        self.ui
-            .window()
-            .dispatch_event(WindowEvent::PointerPressed { position, button });
-        self.ui
-            .window()
-            .dispatch_event(WindowEvent::PointerReleased { position, button });
-    }
-
-    fn scroll(&self, (x, y): (f32, f32), delta_y: f32) {
-        self.ui
-            .window()
-            .dispatch_event(WindowEvent::PointerScrolled {
-                position: LogicalPosition::new(x, y),
-                delta_x: 0.,
-                delta_y,
-            });
-    }
-
-    fn key(&self, text: impl Into<SharedString>) {
-        let text = text.into();
-        self.ui
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        self.ui
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    }
-
-    fn shortcut(&self, key: &str) {
-        self.ui.window().dispatch_event(WindowEvent::KeyPressed {
-            text: Key::Control.into(),
-        });
-        self.key(key);
-        self.ui.window().dispatch_event(WindowEvent::KeyReleased {
-            text: Key::Control.into(),
-        });
-    }
-
-    fn type_text(&self, text: &str) {
-        for key in text.chars() {
-            self.key(key.to_string());
-        }
+    fn assert_closed(&self, view: View, panel: &PanelWindow) {
+        assert!(!panel.window().is_visible());
+        assert!(self.desktop.child(view).is_none());
     }
 
     fn region(&self, x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> Vec<Rgb8Pixel> {
@@ -245,6 +220,93 @@ impl OffscreenApp {
         )
         .expect("save rendered Slint window");
         eprintln!("{}", path.display());
+    }
+
+    fn capture_panel(&self, panel: &PanelWindow, name: &str) {
+        let image = panel.window().take_snapshot().expect("render child window");
+        assert_eq!(
+            PhysicalSize::new(image.width(), image.height()),
+            panel.window().size(),
+        );
+        if let Some(output) = &self.output {
+            let path = output.join(name).with_extension("png");
+            image::save_buffer(
+                &path,
+                image.as_bytes(),
+                image.width(),
+                image.height(),
+                image::ColorType::Rgba8,
+            )
+            .expect("save rendered Slint window");
+            eprintln!("{}", path.display());
+        }
+    }
+}
+
+trait WindowInput {
+    fn input_window(&self) -> &Window;
+
+    fn move_to(&self, (x, y): (f32, f32)) {
+        self.input_window()
+            .dispatch_event(WindowEvent::PointerMoved {
+                position: LogicalPosition::new(x, y),
+            });
+    }
+
+    fn click(&self, (x, y): (f32, f32)) {
+        self.move_to((x, y));
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        self.input_window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.input_window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+    }
+
+    fn scroll(&self, (x, y): (f32, f32), delta_y: f32) {
+        self.input_window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(x, y),
+                delta_x: 0.,
+                delta_y,
+            });
+    }
+
+    fn key(&self, text: impl Into<SharedString>) {
+        let text = text.into();
+        self.input_window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        self.input_window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn shortcut(&self, key: &str) {
+        self.input_window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        self.key(key);
+        self.input_window()
+            .dispatch_event(WindowEvent::KeyReleased {
+                text: Key::Control.into(),
+            });
+    }
+
+    fn type_text(&self, text: &str) {
+        for key in text.chars() {
+            self.key(key.to_string());
+        }
+    }
+}
+
+impl WindowInput for OffscreenApp {
+    fn input_window(&self) -> &Window {
+        self.ui.window()
+    }
+}
+
+impl WindowInput for PanelWindow {
+    fn input_window(&self) -> &Window {
+        self.window()
     }
 }
 
@@ -394,14 +456,10 @@ fn library_search_progress_and_sticky_tabs() {
 
     app.click(PINNED_FIND);
     app.settle();
-    assert_eq!(
-        app.app().get_panel(),
-        "catalog",
-        "the compact Find anime button should remain clickable while scrolled"
-    );
-    app.key(Key::Escape);
+    let find = app.panel(View::Find);
+    find.key(Key::Escape);
     app.settle();
-    assert!(app.app().get_panel().is_empty());
+    app.assert_closed(View::Find, &find);
 
     app.click((COMPLETED.0, PINNED_FIND.1));
     app.settle();
@@ -410,6 +468,41 @@ fn library_search_progress_and_sticky_tabs() {
     app.type_text("test");
     app.settle();
     assert_eq!(app.app().get_query(), "test", "new tabs start at the top");
+}
+
+#[test]
+fn library_card_controls_accept_keyboard_and_first_pointer_clicks() {
+    let mut app = OffscreenApp::new();
+    let first = app
+        .app()
+        .get_rows()
+        .row_data(0)
+        .expect("first library entry");
+    app.shortcut("f");
+    app.key(Key::Tab); // First card details
+    app.key(Key::Tab); // First card pencil
+    app.key(Key::Space);
+    app.settle();
+    let editor = app.panel(View::Editor);
+    assert_eq!(editor.global::<App>().get_selected().id, first.id);
+    editor.key(Key::Escape);
+    app.settle();
+    app.assert_closed(View::Editor, &editor);
+
+    app.shortcut("f");
+    app.move_to((20., 750.));
+    app.settle();
+    // Click before a hover animation has time to run.
+    app.click(INCREMENT);
+    app.settle();
+    let updated = app
+        .app()
+        .get_rows()
+        .row_data(0)
+        .expect("updated episode count");
+    assert_eq!(updated.id, first.id);
+    assert_eq!(updated.progress, first.progress + 1);
+    assert!(app.app().get_panel().is_empty());
 }
 
 #[test]
@@ -508,91 +601,185 @@ fn details_editor_and_destructive_actions() {
     let before_editor = app.region(380..900, 120..580);
     app.click(EDIT);
     app.settle();
-    assert_eq!(app.app().get_panel(), "editor");
+    let editor = app.panel(View::Editor);
+    let draft = editor.global::<App>();
+    assert!(app.app().get_panel().is_empty());
     assert!(
-        before_editor != app.region(380..900, 120..580),
-        "the editor should render over the library"
+        before_editor == app.region(380..900, 120..580),
+        "opening the editor should leave the library visible"
     );
 
-    app.capture("editor");
-    let original = app.app().get_draft_notes();
+    app.capture_panel(&editor, "editor");
+    let original = draft.get_draft_notes();
     let sample_note = "For the weekend rewatch.";
-    app.click(EDITOR_NOTES);
-    app.shortcut("a");
-    app.type_text(sample_note);
+    editor.click(EDITOR_NOTES);
+    editor.shortcut("a");
+    editor.type_text(sample_note);
     app.settle();
-    assert_eq!(app.app().get_draft_notes(), sample_note);
-    app.click(EDITOR_STATUS);
+    assert_eq!(draft.get_draft_notes(), sample_note);
+    editor.click(EDITOR_STATUS);
     app.frame(0);
-    app.key(Key::DownArrow);
-    app.key(Key::Return);
+    editor.key(Key::DownArrow);
+    editor.key(Key::Return);
     app.settle();
-    assert_eq!(app.app().get_draft_status(), 2);
-    app.click(CLOSE_WINDOW);
+    assert_eq!(draft.get_draft_status(), 2);
+    editor.click(EDITOR_CLOSE);
     app.settle();
-    assert_eq!(app.app().get_confirm(), "discard");
-    app.click(KEEP_EDITING);
+    let discard = app.panel(View::Prompt);
+    assert_eq!(
+        discard.global::<App>().get_confirm_accept(),
+        "Discard changes"
+    );
+    discard.click(KEEP_EDITING);
     app.settle();
-    assert_eq!(app.app().get_panel(), "editor");
-    app.key(Key::Escape);
+    app.assert_closed(View::Prompt, &discard);
+    assert_eq!(draft.get_draft_notes(), sample_note);
+    assert_eq!(draft.get_draft_status(), 2);
+    editor.key(Key::Escape);
     app.settle();
-    assert_eq!(app.app().get_confirm(), "discard");
-
-    app.click(KEEP_EDITING);
+    let discard = app.panel(View::Prompt);
+    discard.click(CONFIRM_ACTION);
     app.settle();
-    assert!(app.app().get_confirm().is_empty());
-    assert_eq!(app.app().get_panel(), "editor");
-    app.key(Key::Escape);
-    app.settle();
-    assert_eq!(app.app().get_confirm(), "discard");
-    app.click(DISCARD);
-    app.settle();
-    assert!(app.app().get_panel().is_empty());
+    app.assert_closed(View::Prompt, &discard);
+    app.assert_closed(View::Editor, &editor);
 
     app.move_to(COVER);
     app.settle();
     app.click(EDIT);
     app.settle();
-    assert_eq!(app.app().get_draft_notes(), original);
-    assert_eq!(app.app().get_draft_status(), 1);
-    app.click(DELETE);
+    let editor = app.panel(View::Editor);
+    let draft = editor.global::<App>();
+    assert_eq!(draft.get_draft_notes(), original);
+    assert_eq!(draft.get_draft_status(), 1);
+    editor.click(DELETE);
     app.settle();
-    assert_eq!(app.app().get_confirm(), "delete");
-    app.capture("delete");
+    let delete = app.panel(View::Prompt);
+    assert_eq!(delete.global::<App>().get_confirm_accept(), "Remove entry");
+    app.capture_panel(&delete, "delete");
+    delete.key(Key::Escape);
+    app.settle();
+    app.assert_closed(View::Prompt, &delete);
+    assert!(editor.window().is_visible());
+    editor.click(EDITOR_NOTES);
+    editor.shortcut("a");
+    editor.type_text(sample_note);
+    app.click(COVER);
+    app.settle();
+    assert_eq!(app.app().get_panel(), "details");
+    assert_eq!(app.app().get_selected().notes, original);
+    editor.click(SAVE);
+    app.settle();
+    app.assert_closed(View::Editor, &editor);
+    assert_eq!(app.app().get_panel(), "details");
+    assert_eq!(app.app().get_selected().notes, sample_note);
     app.key(Key::Escape);
     app.settle();
-    assert!(app.app().get_confirm().is_empty());
-    assert_eq!(app.app().get_panel(), "editor");
-    app.click(EDITOR_NOTES);
-    app.shortcut("a");
-    app.type_text(sample_note);
-    app.click(SAVE);
+    app.click(EDIT);
+    app.settle();
+    let editor = app.panel(View::Editor);
+    let draft = editor.global::<App>();
+    assert_eq!(draft.get_draft_notes(), sample_note);
+    editor.click(EDITOR_SCORE);
+    editor.shortcut("a");
+    editor.type_text("99");
+    editor.click(SAVE);
+    app.settle();
+    assert!(!draft.get_error().is_empty());
+    assert!(editor.window().is_visible());
+    editor.shortcut("w");
+    app.settle();
+    let discard = app.panel(View::Prompt);
+    discard.key(Key::Escape);
+    app.settle();
+    app.assert_closed(View::Prompt, &discard);
+    app.click(COVER);
+    app.settle();
+    assert_eq!(app.app().get_panel(), "details");
+    assert_eq!(app.app().get_selected().id, draft.get_selected().id);
+    editor.click(DELETE);
+    app.settle();
+    let delete = app.panel(View::Prompt);
+    assert!(
+        delete
+            .global::<App>()
+            .get_confirm_message()
+            .contains("Unsaved")
+    );
+    let count = app.app().get_rows().row_count();
+    delete.click(CONFIRM_ACTION);
+    app.settle();
+    assert_eq!(app.app().get_rows().row_count(), count - 1);
+    assert!(app.app().get_panel().is_empty());
+    app.assert_closed(View::Prompt, &delete);
+    app.assert_closed(View::Editor, &editor);
+}
+
+#[test]
+fn library_remains_usable_with_find_and_a_draft_open() {
+    let mut app = OffscreenApp::new();
+    app.click(FIND);
+    app.settle();
+    app.click(COMPLETED);
+    app.settle();
+    assert_eq!(
+        app.app().get_tab(),
+        1,
+        "Find should leave the library usable"
+    );
+    let find = app.panel(View::Find);
+    find.type_text("Ferry");
+    find.key(Key::Return);
+    app.settle();
+
+    app.click(EDIT);
+    app.settle();
+    let editor = app.panel(View::Editor);
+    editor.click(EDITOR_NOTES);
+    editor.shortcut("a");
+    editor.type_text("Draft from the library");
+    app.click(WATCHING);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 0);
+    app.click(COVER);
+    app.settle();
+    assert_eq!(app.app().get_panel(), "details");
+    app.key(Key::Escape);
     app.settle();
     assert!(app.app().get_panel().is_empty());
     app.click(EDIT);
     app.settle();
-    assert_eq!(app.app().get_draft_notes(), sample_note);
-    app.click(EDITOR_SCORE);
-    app.shortcut("a");
-    app.type_text("99");
-    app.click(SAVE);
+    assert_eq!(
+        app.panel(View::Editor).global::<App>().get_draft_notes(),
+        "Draft from the library"
+    );
+    assert_eq!(find.global::<App>().get_catalog_query(), "Ferry");
+    assert!(find.window().is_visible());
+
+    app.ui.window().dispatch_event(WindowEvent::CloseRequested);
     app.settle();
-    assert!(!app.app().get_error().is_empty());
-    assert_eq!(app.app().get_panel(), "editor");
-    app.shortcut("w");
+    let discard = app.panel(View::Prompt);
+    assert_eq!(
+        discard.global::<App>().get_confirm_accept(),
+        "Discard and quit"
+    );
+    discard.window().dispatch_event(WindowEvent::CloseRequested);
     app.settle();
-    assert_eq!(app.app().get_confirm(), "discard");
-    app.key(Key::Escape);
+    app.assert_closed(View::Prompt, &discard);
+    assert!(app.ui.window().is_visible());
+    assert!(find.window().is_visible());
+    assert_eq!(
+        editor.global::<App>().get_draft_notes(),
+        "Draft from the library"
+    );
+    find.shortcut("q");
     app.settle();
-    assert_eq!(app.app().get_panel(), "editor");
-    app.click(DELETE);
+    let discard = app.panel(View::Prompt);
+    discard.click(CONFIRM_ACTION);
     app.settle();
-    assert!(app.app().get_confirm_message().contains("Unsaved"));
-    let count = app.app().get_rows().row_count();
-    app.click((761., 464.));
-    app.settle();
-    assert_eq!(app.app().get_rows().row_count(), count - 1);
-    assert!(app.app().get_panel().is_empty());
+    app.assert_closed(View::Prompt, &discard);
+    app.assert_closed(View::Editor, &editor);
+    app.assert_closed(View::Find, &find);
+    assert!(!app.ui.window().is_visible());
 }
 
 #[test]
@@ -604,46 +791,55 @@ fn catalog_requires_submit_and_only_navigates_on_view_in_list() {
     let original_counts: Vec<_> = app.app().get_counts().iter().collect();
     app.click(FIND);
     app.settle();
-    assert_eq!(app.app().get_panel(), "catalog");
-    app.type_text(title);
+    let find = app.panel(View::Find);
+    let catalog = find.global::<App>();
+    find.type_text(title);
     app.settle();
-    assert_eq!(app.app().get_catalog_query(), title);
-    assert_eq!(app.app().get_catalog().row_count(), 0);
-    app.key(Key::Return);
+    assert_eq!(catalog.get_catalog_query(), title);
+    assert_eq!(catalog.get_catalog().row_count(), 0);
+    find.key(Key::Return);
     app.settle();
-    let results = app.app().get_catalog();
+    let results = catalog.get_catalog();
     assert_eq!(results.row_count(), 1);
     let result = results.row_data(0).expect("catalog result");
     assert_eq!(result.title, title);
     assert!(!result.listed);
-    app.click(CATALOG_FIRST_RESULT);
+    find.click(CATALOG_FIRST_RESULT);
     app.settle();
-    assert!(app.app().get_previewing());
-    assert_eq!(app.app().get_selected().id, result.id);
-    assert_eq!(app.app().get_draft_status(), 4);
-    app.capture("catalog");
+    assert!(catalog.get_previewing());
+    assert_eq!(catalog.get_selected().id, result.id);
+    assert_eq!(catalog.get_draft_status(), 4);
+    app.capture_panel(&find, "catalog");
 
     // A cached preview must keep its own status across another entry's draft.
-    app.key(Key::Escape);
+    find.key(Key::Escape);
     app.settle();
+    app.assert_closed(View::Find, &find);
     app.click(EDIT);
     app.settle();
-    assert_eq!(app.app().get_draft_status(), 1);
-    app.key(Key::Escape);
-    app.settle();
+    let editor = app.panel(View::Editor);
+    assert_eq!(editor.global::<App>().get_draft_status(), 1);
     app.click(FIND);
     app.settle();
-    assert!(app.app().get_previewing());
-    assert_eq!(app.app().get_selected().id, result.id);
-    assert_eq!(app.app().get_draft_status(), 4);
+    let find = app.panel(View::Find);
+    let catalog = find.global::<App>();
+    assert!(catalog.get_previewing());
+    assert_eq!(catalog.get_selected().id, result.id);
+    assert_eq!(catalog.get_draft_status(), 4);
 
-    app.click(CATALOG_ADD);
+    find.click(CATALOG_ADD);
     app.settle();
-    assert_eq!(app.app().get_panel(), "catalog");
-    assert!(app.app().get_selected().local);
-    app.click(CATALOG_ADD);
+    assert!(find.window().is_visible());
+    assert!(catalog.get_selected().local);
+    assert_eq!(app.app().get_tab(), 1);
+    assert!(app.app().get_query().is_empty());
+    find.click(CATALOG_ADD);
     app.settle();
-    assert!(app.app().get_panel().is_empty());
+    app.assert_closed(View::Find, &find);
+    assert!(editor.window().is_visible());
+    editor.key(Key::Escape);
+    app.settle();
+    app.assert_closed(View::Editor, &editor);
     assert_eq!(app.app().get_tab(), 4);
     assert_eq!(app.app().get_query(), title);
     let added = app.app().get_rows().row_data(0).expect("added entry");
@@ -659,19 +855,22 @@ fn catalog_requires_submit_and_only_navigates_on_view_in_list() {
     app.settle();
     app.click(FIND);
     app.settle();
+    let find = app.panel(View::Find);
+    let catalog = find.global::<App>();
     assert!(
-        app.app().get_catalog().row_data(0).unwrap().listed,
+        catalog.get_catalog().row_data(0).unwrap().listed,
         "reopen should keep membership"
     );
-    app.shortcut("a");
-    app.type_text("The Amber Observatory");
-    app.key(Key::Return);
+    find.click((180., 116.));
+    find.shortcut("a");
+    find.type_text("The Amber Observatory");
+    find.key(Key::Return);
     app.settle();
-    app.click(CATALOG_FIRST_RESULT);
+    find.click(CATALOG_FIRST_RESULT);
     app.settle();
-    assert!(app.app().get_selected().local);
-    assert_eq!(app.app().get_selected().status, "Completed");
-    app.capture("listed");
+    assert!(catalog.get_selected().local);
+    assert_eq!(catalog.get_selected().status, "Completed");
+    app.capture_panel(&find, "listed");
 }
 
 #[test]
@@ -682,47 +881,50 @@ fn numeric_fields_reject_mixed_paste_and_keep_one_decimal_for_scores() {
     app.click(EDIT);
     app.settle();
 
+    let editor = app.panel(View::Editor);
+    let draft = editor.global::<App>();
+
     // Copy from a free-text field into the synthetic platform clipboard.
-    app.click(EDITOR_NOTES);
-    app.shortcut("a");
-    app.type_text("12x3");
-    app.shortcut("a");
-    app.shortcut("c");
-    for (field, expected) in [((900., 292.), "23"), ((900., 384.), "42")] {
-        app.click(field);
-        app.shortcut("a");
-        app.type_text(&format!("-a{expected}.+"));
-        app.shortcut("a");
-        app.shortcut("v");
+    editor.click(EDITOR_NOTES);
+    editor.shortcut("a");
+    editor.type_text("12x3");
+    editor.shortcut("a");
+    editor.shortcut("c");
+    for (field, expected) in [((640., 217.), "23"), ((640., 309.), "42")] {
+        editor.click(field);
+        editor.shortcut("a");
+        editor.type_text(&format!("-a{expected}.+"));
+        editor.shortcut("a");
+        editor.shortcut("v");
     }
-    assert_eq!(app.app().get_draft_progress(), "23");
-    assert_eq!(app.app().get_draft_repeat(), "42");
-    app.click(EDITOR_SCORE);
-    app.shortcut("a");
-    app.type_text("7.5");
-    app.type_text("6.e-+");
-    assert_eq!(app.app().get_draft_score(), "7.5");
-    app.shortcut("a");
-    app.shortcut("v");
-    assert_eq!(app.app().get_draft_score(), "7.5");
-    app.shortcut("a");
-    app.key(Key::Backspace);
-    assert!(app.app().get_draft_score().is_empty());
-    app.type_text("-8,4");
-    assert_eq!(app.app().get_draft_score(), "8.4");
-    app.click(EDITOR_NOTES);
-    app.shortcut("a");
-    app.type_text("9,2");
-    app.shortcut("a");
-    app.shortcut("c");
-    app.click(EDITOR_SCORE);
-    app.shortcut("a");
-    app.shortcut("v");
-    assert_eq!(app.app().get_draft_score(), "9.2");
-    app.click((729., 286.));
-    assert_eq!(app.app().get_draft_score(), "9.3");
-    app.click((729., 297.));
-    assert_eq!(app.app().get_draft_score(), "9.2");
+    assert_eq!(draft.get_draft_progress(), "23");
+    assert_eq!(draft.get_draft_repeat(), "42");
+    editor.click(EDITOR_SCORE);
+    editor.shortcut("a");
+    editor.type_text("7.5");
+    editor.type_text("6.e-+");
+    assert_eq!(draft.get_draft_score(), "7.5");
+    editor.shortcut("a");
+    editor.shortcut("v");
+    assert_eq!(draft.get_draft_score(), "7.5");
+    editor.shortcut("a");
+    editor.key(Key::Backspace);
+    assert!(draft.get_draft_score().is_empty());
+    editor.type_text("-8,4");
+    assert_eq!(draft.get_draft_score(), "8.4");
+    editor.click(EDITOR_NOTES);
+    editor.shortcut("a");
+    editor.type_text("9,2");
+    editor.shortcut("a");
+    editor.shortcut("c");
+    editor.click(EDITOR_SCORE);
+    editor.shortcut("a");
+    editor.shortcut("v");
+    assert_eq!(draft.get_draft_score(), "9.2");
+    editor.click((469., 211.));
+    assert_eq!(draft.get_draft_score(), "9.3");
+    editor.click((469., 222.));
+    assert_eq!(draft.get_draft_score(), "9.2");
 }
 
 #[test]
@@ -767,105 +969,109 @@ fn catalog_paging_and_busy_guards() {
     let mut app = OffscreenApp::new();
     app.click(FIND);
     app.settle();
-    app.type_text("Ferry");
-    app.click((1030., 165.));
+    let find = app.panel(View::Find);
+    let catalog = find.global::<App>();
+    find.type_text("Ferry");
+    find.click((860., 116.));
     app.settle();
-    assert_eq!(app.app().get_catalog().row_count(), 2);
+    assert_eq!(catalog.get_catalog().row_count(), 2);
 
     let page = Rc::new(Cell::new(1));
     let next = page.clone();
-    app.app().on_more(move || next.set(next.get() + 1));
+    catalog.on_more(move || next.set(next.get() + 1));
     let previous = page.clone();
-    app.app()
-        .on_previous(move || previous.set(previous.get() - 1));
-    app.app().set_has_more(true);
+    catalog.on_previous(move || previous.set(previous.get() - 1));
+    catalog.set_has_more(true);
     app.settle();
-    let prev = (222., 723.);
-    let next = (460., 723.);
-    app.click(prev);
+    let prev = (52., 681.);
+    let next = (290., 681.);
+    find.click(prev);
     assert_eq!(page.get(), 1);
-    app.click(next);
+    find.click(next);
     assert_eq!(page.get(), 2);
-    app.app().set_page(2);
-    app.app().set_has_more(false);
+    catalog.set_page(2);
+    catalog.set_has_more(false);
     app.settle();
-    app.click(next);
+    find.click(next);
     assert_eq!(page.get(), 2);
-    app.app().set_busy(true);
+    catalog.set_busy(true);
     app.settle();
-    app.click(prev);
+    find.click(prev);
     assert_eq!(page.get(), 2);
-    app.app().set_busy(false);
+    catalog.set_busy(false);
     app.settle();
-    app.click(prev);
+    find.click(prev);
     assert_eq!(page.get(), 1);
 }
 
 #[test]
 fn local_edits_stay_available_when_online_actions_are_disabled() {
     let mut app = OffscreenApp::new();
-    let deletes = Rc::new(Cell::new(0));
-    let count = deletes.clone();
-    app.app().on_remove(move || count.set(count.get() + 1));
     app.app().set_can_add(false);
     app.click(EDIT);
     app.settle();
-    assert_eq!(app.app().get_panel(), "editor");
-    app.click(DELETE);
-    assert_eq!(deletes.get(), 0);
-    app.click(EDITOR_NOTES);
-    app.type_text("Finish on Friday");
-    app.click(SAVE);
+    let editor = app.panel(View::Editor);
+    assert!(!editor.global::<App>().get_can_add());
+    editor.click(DELETE);
     app.settle();
-    assert!(app.app().get_panel().is_empty());
+    assert!(app.desktop.child(View::Prompt).is_none());
+    editor.click(EDITOR_NOTES);
+    editor.type_text("Finish on Friday");
+    editor.click(SAVE);
+    app.settle();
+    app.assert_closed(View::Editor, &editor);
     app.click(EDIT);
     app.settle();
-    assert_eq!(app.app().get_draft_notes(), "Finish on Friday");
+    let editor = app.panel(View::Editor);
+    assert_eq!(editor.global::<App>().get_draft_notes(), "Finish on Friday");
 }
 
-fn open_completed_editor(app: &mut OffscreenApp) {
-    app.app().invoke_select_tab(1);
-    let id = app.app().get_rows().row_data(0).unwrap().id;
-    app.app().invoke_open("editor".into(), id);
+fn open_completed_editor(app: &mut OffscreenApp) -> PanelWindow {
+    app.click(COMPLETED);
     app.settle();
+    app.click(EDIT);
+    app.settle();
+    app.panel(View::Editor)
 }
 
 #[test]
 fn date_picker_applies_only_confirmed_days_and_checks_the_order() {
     let mut app = OffscreenApp::new();
-    open_completed_editor(&mut app);
-    app.click(START_DATE);
+    let editor = open_completed_editor(&mut app);
+    let draft = editor.global::<App>();
+    editor.click(START_DATE);
     app.settle();
-    app.capture("date-picker");
+    app.capture_panel(&editor, "date-picker");
     // September 2025 starts on Monday. Pick Monday 22 and Tuesday 23.
-    app.click((330., 610.));
+    editor.click((70., 491.));
     app.settle();
-    assert_eq!(app.app().get_draft_start(), "2025-09-07");
-    app.click((560., 735.));
+    assert_eq!(draft.get_draft_start(), "2025-09-07");
+    editor.click((300., 617.));
     app.settle();
-    assert_eq!(app.app().get_draft_start(), "2025-09-22");
-    app.click(SAVE);
+    assert_eq!(draft.get_draft_start(), "2025-09-22");
+    editor.click(SAVE);
     app.settle();
-    assert!(app.app().get_error().contains("Finish date"));
-    app.click(FINISH_DATE);
+    assert!(draft.get_error().contains("Finish date"));
+    editor.click(FINISH_DATE);
     app.settle();
-    app.click((611., 610.));
-    app.click((798., 735.));
+    editor.click((351., 491.));
+    editor.click((538., 617.));
     app.settle();
-    assert_eq!(app.app().get_draft_finish(), "2025-09-23");
-    app.click(SAVE);
+    assert_eq!(draft.get_draft_finish(), "2025-09-23");
+    editor.click(SAVE);
     app.settle();
-    assert!(app.app().get_panel().is_empty());
-    open_completed_editor(&mut app);
-    assert_eq!(app.app().get_draft_start(), "2025-09-22");
-    assert_eq!(app.app().get_draft_finish(), "2025-09-23");
-    app.click(START_DATE);
+    app.assert_closed(View::Editor, &editor);
+    let editor = open_completed_editor(&mut app);
+    let draft = editor.global::<App>();
+    assert_eq!(draft.get_draft_start(), "2025-09-22");
+    assert_eq!(draft.get_draft_finish(), "2025-09-23");
+    editor.click(START_DATE);
     app.settle();
-    app.click((446., 441.)); // Next month
-    app.click((580., 441.)); // Next year
-    app.key(Key::Return);
+    editor.click((186., 320.)); // Next month
+    editor.click((320., 320.)); // Next year
+    editor.key(Key::Return);
     app.settle();
-    assert_eq!(app.app().get_draft_start(), "2026-10-22");
+    assert_eq!(draft.get_draft_start(), "2026-10-22");
 }
 
 #[test]
@@ -879,49 +1085,55 @@ fn date_picker_clears_and_cancels_without_filling_blank_or_partial_dates() {
         fields["startedAt"] = serde_json::json!({"year":2024,"month":2,"day":null});
         create_with_fixtures(entries)
     });
-    open_completed_editor(&mut app);
-    assert!(app.app().get_partial_start());
-    app.click(START_DATE);
+    let editor = open_completed_editor(&mut app);
+    let draft = editor.global::<App>();
+    assert!(draft.get_partial_start());
+    editor.click(START_DATE);
     app.settle();
-    app.key(Key::PageDown);
-    app.key(Key::Escape);
+    editor.key(Key::PageDown);
+    editor.key(Key::Escape);
     app.settle();
-    assert_eq!(app.app().get_panel(), "editor");
-    assert!(app.app().get_draft_start().is_empty());
-    app.click((731., 384.));
+    assert!(editor.window().is_visible());
+    assert!(app.desktop.child(View::Prompt).is_none());
+    assert!(draft.get_draft_start().is_empty());
+    editor.click((471., 309.));
     app.settle();
-    assert!(app.app().get_draft_finish().is_empty());
-    app.click(FINISH_DATE);
+    assert!(draft.get_draft_finish().is_empty());
+    editor.click(FINISH_DATE);
     app.settle();
-    app.click((582., 735.)); // Today
-    app.click((706., 735.)); // Cancel
+    editor.click((322., 617.)); // Today
+    editor.click((446., 617.)); // Cancel
     app.settle();
-    assert!(app.app().get_draft_finish().is_empty());
-    app.click(SAVE);
+    assert!(draft.get_draft_finish().is_empty());
+    editor.click(SAVE);
     app.settle();
-    assert!(app.app().get_panel().is_empty());
-    open_completed_editor(&mut app);
-    assert!(app.app().get_partial_start());
-    assert!(app.app().get_draft_finish().is_empty());
+    app.assert_closed(View::Editor, &editor);
+    let editor = open_completed_editor(&mut app);
+    let draft = editor.global::<App>();
+    assert!(draft.get_partial_start());
+    assert!(draft.get_draft_finish().is_empty());
 }
 
 #[test]
 fn date_picker_fits_the_minimum_window_and_supports_the_keyboard() {
     let mut app = OffscreenApp::new();
-    open_completed_editor(&mut app);
-    app.resize(PhysicalSize::new(480, 480));
+    let editor = open_completed_editor(&mut app);
+    let draft = editor.global::<App>();
+    let size = PhysicalSize::new(480, 440);
+    editor.window().set_size(size);
     app.settle();
-    app.click((329., 310.));
+    assert_eq!(editor.window().size(), size);
+    editor.click((329., 295.));
     app.settle();
-    app.key(Key::PageUp);
-    app.key(Key::RightArrow);
-    app.key(Key::Return);
+    editor.key(Key::PageUp);
+    editor.key(Key::RightArrow);
+    editor.key(Key::Return);
     app.settle();
-    assert_eq!(app.app().get_draft_start(), "2025-08-08");
-    app.click((104., 396.));
+    assert_eq!(draft.get_draft_start(), "2025-08-08");
+    editor.click((104., 381.));
     app.settle();
-    app.key(Key::DownArrow);
-    app.key(Key::Return);
+    editor.key(Key::DownArrow);
+    editor.key(Key::Return);
     app.settle();
-    assert_eq!(app.app().get_draft_finish(), "2025-09-28");
+    assert_eq!(draft.get_draft_finish(), "2025-09-28");
 }

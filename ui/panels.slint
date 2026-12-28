@@ -1,8 +1,6 @@
 import { Account } from "account.slint";
-import { Catalog } from "catalog.slint";
-import { Editor, Confirmation } from "editor.slint";
 import { App, Anime } from "types.slint";
-import { Action, Eyebrow, CloseButton, Page } from "controls.slint";
+import { Eyebrow, CloseButton, Page } from "controls.slint";
 
 component Stat inherits Rectangle {
     in property <string> label;
@@ -218,21 +216,4 @@ component Drawer inherits Rectangle {
 export component Panels inherits Rectangle {
     Drawer { account: true; }
     Drawer {}
-    if App.panel == "catalog": Rectangle {
-        background: #020811c9;
-        TouchArea {}
-        Catalog {
-            width: min(parent.width, clamp(parent.width * 0.94, 740px, 940px));
-            height: min(parent.height, clamp(parent.height * 0.88, 500px, 754px));
-        }
-    }
-    if App.panel == "editor": Rectangle {
-        background: #020811c9;
-        TouchArea {}
-        Editor {
-            width: clamp(parent.width * 0.94, 480px, 760px);
-            height: clamp(parent.height * 0.92, 440px, 650px);
-        }
-        if App.confirm != "": Confirmation {}
-    }
 }

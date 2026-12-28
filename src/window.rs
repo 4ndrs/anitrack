@@ -1,6 +1,6 @@
-use crate::storage;
+use crate::{PanelWindow, storage};
 use slint::{
-    LogicalSize, Timer, TimerMode, Window,
+    ComponentHandle, LogicalSize, PhysicalPosition, Timer, TimerMode, Window,
     winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -42,4 +42,38 @@ pub fn remember(window: &Window, saved: Option<(u32, u32)>) -> Rc<Cell<Option<(u
         EventResult::Propagate
     });
     pending
+}
+
+pub fn focus(window: &Window) {
+    window.with_winit_window(|native| {
+        if native.is_minimized() == Some(true) {
+            native.set_minimized(false);
+        }
+        native.focus_window();
+    });
+}
+
+pub fn place(ui: &PanelWindow, anchor: &Window) {
+    // At creation Slint can still report the unscaled minimum size. Use the
+    // requested logical size on the parent display instead. Wayland handles
+    // placement itself and does not provide an outer position.
+    anchor.with_winit_window(|native| {
+        let (Ok(origin), Some(display)) = (native.outer_position(), native.current_monitor())
+        else {
+            return;
+        };
+        let area = native.inner_size();
+        let size = slint::LogicalSize::new(ui.get_initial_width(), ui.get_initial_height())
+            .to_physical(anchor.scale_factor());
+        let start = display.position();
+        let bounds = display.size();
+        let center = |parent: i32, extent: u32, length: u32, min: i32, limit: u32| {
+            let centered = parent + (extent as i32 - length as i32) / 2;
+            centered.clamp(min, min + limit.saturating_sub(length) as i32)
+        };
+        ui.window().set_position(PhysicalPosition::new(
+            center(origin.x, area.width, size.width, start.x, bounds.width),
+            center(origin.y, area.height, size.height, start.y, bounds.height),
+        ));
+    });
 }

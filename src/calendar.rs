@@ -1,9 +1,8 @@
-use crate::{AppWindow, Calendar, CalendarDate};
+use crate::{Calendar, CalendarDate};
 use chrono::{Datelike, Local, Months, NaiveDate};
-use slint::ComponentHandle;
 
-pub fn connect(ui: &AppWindow) {
-    ui.global::<Calendar>().on_navigate(|value, months, days| {
+pub fn connect(calendar: Calendar<'_>) {
+    calendar.on_navigate(|value, months, days| {
         navigate(&value, months, days, Local::now().date_naive())
     });
 }

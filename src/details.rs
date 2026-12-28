@@ -30,6 +30,13 @@ pub fn accent(media: &Value) -> Color {
     Color::from_rgb_f32(channel(rgb.red), channel(rgb.green), channel(rgb.blue))
 }
 
+pub fn personal(row: &mut Anime, data: &Value) {
+    row.notes = data["notes"].as_str().unwrap_or_default().into();
+    row.score = (data["scoreRaw"].as_f64().unwrap_or_default() / 10.)
+        .to_string()
+        .into();
+}
+
 pub fn anime(entry: &Entry, cache: &covers::Covers, pending: bool) -> Anime {
     let media: Value = serde_json::from_str(&entry.details).unwrap_or_default();
     let native = native_title(&media, &entry.title)
