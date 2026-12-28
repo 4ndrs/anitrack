@@ -3,8 +3,8 @@
 A desktop anime list for macOS and Linux. Your last synced list and cover
 images are available offline in SQLite. List edits are sent to AniList.
 
-The screenshots show the Slint interface from the current source tree using
-fictional library data. The published 0.3.0 packages use Dioxus.
+The screenshots show the Slint interface from the current source tree with
+real anime titles and cover art, and fictional user data. The published 0.3.0 packages use Dioxus.
 
 [Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
 
