@@ -1,315 +1,312 @@
 # AniTrack
 
-A desktop anime list for macOS and Linux. Your last synced list and cover
-images are available offline in SQLite. List edits are sent to AniList.
+AniTrack is a desktop client for [AniList](https://anilist.co) on macOS and Linux.
+After your first sync, you can track episodes, rate anime and write notes offline.
 
-AniTrack uses Slint. The screenshots show real anime titles and cover art
-with fictional user data. The Account screenshot shows an earlier version.
+[Homebrew](#macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Gentoo](#gentoo-overlay) · [Build from source](#build-from-source) · [Connect to AniList](#connect-to-anilist)
 
-[Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
+![Completed tab showing anime covers and episode counts](docs/previews/library.png)
 
-The **Last synced** time in the library header uses your computer’s local time zone.
+## Install and update
 
-![Completed tab with cached covers and episode counts](docs/previews/library.png)
+### macOS with Homebrew
 
-## Install and update on macOS with Homebrew
-
-Install the cask to put AniTrack in Applications. Homebrew selects the
-Apple silicon or Intel package and links the `anitrack` command.
+Homebrew installs AniTrack in **Applications** and adds the `anitrack` command.
 
 ```sh
 brew install --cask 4ndrs/apps/anitrack
-anitrack --version
 ```
 
-The app is ad hoc signed. Keep quarantine enabled and stop if macOS blocks launch.
-
-To update the cask, quit AniTrack, then run these commands.
+Quit AniTrack before updating.
 
 ```sh
 brew update
 brew upgrade --cask 4ndrs/apps/anitrack
-anitrack --version
 ```
 
-For a local build launched from the terminal, install the source formula with
-`brew install --formula --build-from-source 4ndrs/apps/anitrack`. Quit AniTrack
-before upgrading, then run `brew update`,
-`brew upgrade --formula --build-from-source 4ndrs/apps/anitrack`, and
-`anitrack --version`. See the [Homebrew tap](https://github.com/4ndrs/homebrew-apps#readme)
-for switching between packages or moving from a manually installed copy.
+The app is ad hoc signed. Keep quarantine enabled and stop if macOS blocks
+the launch. You can also [install the DMG](docs/releases.md#macos) or
+[build with Homebrew](#homebrew-formula-on-macos).
 
-See the [installation and release guide](docs/releases.md) for manual macOS
-DMG installs and GitHub Actions builds.
+### Linux
 
-## Install and update on Linux
+To sign in, you need a desktop keyring such as **GNOME Keyring**.
+AniTrack uses [Secret Service](https://specifications.freedesktop.org/secret-service/latest/)
+to save your AniList token in the keyring.
+See the [Linux requirements](docs/releases.md#linux) for desktop libraries.
 
-### AppImage on x86_64
+#### AppImage on x86_64
 
-Download `AniTrack-0.4.0-x86_64.AppImage` and `SHA256SUMS` from the
-[latest release](https://github.com/4ndrs/anitrack/releases/latest) into the
-same directory. Run these commands there and replace `0.4.0` with the
-version you downloaded.
+Download the AppImage and `SHA256SUMS` from the
+[latest release](https://github.com/4ndrs/anitrack/releases/latest).
+Run these commands in the download folder, adjusting the filename to
+match your release.
 
 ```sh
-grep -F '  AniTrack-0.4.0-x86_64.AppImage' SHA256SUMS | sha256sum --check - &&
-  install -Dm755 AniTrack-0.4.0-x86_64.AppImage "$HOME/.local/bin/anitrack" &&
+file=AniTrack-0.4.0-x86_64.AppImage
+grep -F "  $file" SHA256SUMS | sha256sum --check - &&
+  install -Dm755 "$file" "$HOME/.local/bin/anitrack" &&
   "$HOME/.local/bin/anitrack"
 ```
 
-If FUSE is unavailable, run `"$HOME/.local/bin/anitrack" --appimage-extract-and-run`.
-Append `--version` to that command to check the version without launching the app.
-For system libraries and login requirements, see the [Linux runtime guide](docs/releases.md#linux).
-To update, quit AniTrack, download the new AppImage and its `SHA256SUMS`,
-then repeat the commands with the new version.
+To update, quit AniTrack and repeat with the new files. Without FUSE,
+run `"$HOME/.local/bin/anitrack" --appimage-extract-and-run`.
 
-### Build a release from source
+#### Gentoo overlay
 
-Install Rust 1.96 or later and the development libraries for SQLite, D-Bus
-and Fontconfig. On Ubuntu, see the [build dependencies script](scripts/linux-build-deps.sh).
-Use your distribution's equivalents and the [Linux runtime requirements](docs/releases.md#linux).
+Use the [4ndrs overlay](https://github.com/4ndrs/gentoo-overlay#anitrack)
+for releases or the [live ebuild](https://github.com/4ndrs/gentoo-overlay#anitrack-live)
+to follow the default branch.
 
-Download the vendored `AniTrack-0.4.0-source.tar.gz` and `SHA256SUMS` from
-the [latest release](https://github.com/4ndrs/anitrack/releases/latest). The
-release tarball includes vendored dependencies. GitHub’s automatic **Source
-code** archives omit them. From the download directory, substitute the version
-you downloaded.
+<details>
+<summary>Install or update the release on stable amd64</summary>
 
-```sh
-grep -F '  AniTrack-0.4.0-source.tar.gz' SHA256SUMS | sha256sum --check - &&
-  tar -xzf AniTrack-0.4.0-source.tar.gz &&
-  cd AniTrack-0.4.0-source &&
-  cargo build --frozen --release &&
-  install -Dm755 target/release/anitrack "$HOME/.local/bin/anitrack" &&
-  "$HOME/.local/bin/anitrack"
-```
-
-To update, quit AniTrack and repeat with the new archive and checksums.
-For a Git checkout of the current Slint source, install the development
-dependencies below and run `cargo build --locked --release`. You can install
-the resulting binary with the same `install` command.
-
-### Gentoo overlay
-
-The AppImage and manual source build share `~/.local/bin/anitrack`. If you
-switch to Gentoo, move the local copy out of your PATH so it does not shadow
-`/usr/bin/anitrack`.
-
-With Git and `app-eselect/eselect-repository` installed, register and sync
-the [4ndrs overlay](https://github.com/4ndrs/gentoo-overlay) as root.
+Install Git and `app-eselect/eselect-repository`, then add the overlay as root.
 
 ```sh
 eselect repository add 4ndrs git https://github.com/4ndrs/gentoo-overlay.git
 emaint sync -r 4ndrs
 ```
 
-Once the matching 0.4.0 ebuild is available, add this entry on stable amd64 to `/etc/portage/package.accept_keywords`
-or a file inside it if it is a directory.
+Add this line to `/etc/portage/package.accept_keywords`, or to a file
+inside it if it’s a directory.
 
 ```text
 =media-video/anitrack-0.4.0::4ndrs ~amd64
 ```
 
-Install as root.
+Install the release as root.
 
 ```sh
 emerge --ask =media-video/anitrack-0.4.0::4ndrs
 ```
 
-To upgrade, quit AniTrack, sync the overlay with `emaint sync -r 4ndrs`,
-update the keyword entry to the new version, and run
-`emerge --ask --update media-video/anitrack::4ndrs` as root.
+To update, quit AniTrack, run `emaint sync -r 4ndrs`, change the keyword entry
+to the new version and run `emerge --ask --update media-video/anitrack::4ndrs`
+as root.
 
-To follow the default branch, use the keyword entry
-`=media-video/anitrack-9999::4ndrs **` and run
-`emerge --ask =media-video/anitrack-9999::4ndrs` as root to install or
-rebuild. See the [overlay guide](https://github.com/4ndrs/gentoo-overlay#anitrack)
-for switching between release and live packages.
+If you switched from an AppImage or a manual build, run `command -v anitrack`.
+A copy in `~/.local/bin` can take precedence over Portage’s `/usr/bin/anitrack`.
 
-## Run from source for development
+</details>
 
-Install Rust 1.96 or later. On macOS, install the Xcode command line tools.
-On Linux, use the [Ubuntu build dependencies script](scripts/linux-build-deps.sh)
-or your distribution's equivalents for SQLite, D-Bus, Fontconfig and the
-Wayland or X11 libraries, including xkbcommon. Connect to AniList from a Linux
-desktop session with a running Secret Service provider. Slint uses winit and
-the FemtoVG wgpu renderer, with a software fallback when GPU initialization fails.
-Vulkan is optional.
+## Build from source
 
-Quit any running copy before launching from the repository root.
-Run `cargo run --locked --release` to use your normal profile with an optimized build.
-For a desktop preview with fictional entries and simulated AniList actions,
-run `cargo run --locked --release --features demo`. Demo mode uses isolated
-fixture data and never accesses your saved credentials or the network.
+AniTrack requires Rust 1.96 or later.
 
-## Check the version
+- **macOS** — Install the Xcode Command Line Tools. If you use the
+  Homebrew formula, Homebrew supplies Rust.
+- **Linux** — Install the development packages for SQLite, D-Bus and
+  Fontconfig along with the [desktop libraries](docs/releases.md#linux).
+  See the [Ubuntu dependency list](scripts/linux-build-deps.sh) for package names.
 
-Open **Account** to see the running version in the lower-left corner, even
-before connecting to AniList. From a terminal, run `anitrack -v` or
-`anitrack --version` to print the same line without opening a window.
+### Homebrew formula on macOS
 
-![Signed-out Account panel showing the AniTrack version in the lower-left corner](docs/previews/version.png)
+The formula installs a terminal command that launches the desktop app.
+The cask provides the same command. See the [Homebrew guide](https://github.com/4ndrs/homebrew-apps#readme)
+before switching.
 
-## Connect
+```sh
+brew install --formula --build-from-source 4ndrs/apps/anitrack
+```
 
-1. In AniList developer settings create an application with redirect URL `https://anilist.co/api/v2/oauth/pin`.
-2. Open Account in AniTrack and enter the application's numeric client ID.
-3. Authorize in your browser and paste the access token displayed by AniList into the app. Do not share the token.
-4. Select Connect, then Sync list.
+Quit AniTrack before updating.
 
-The Account panel shows the connected username. Older connections show the
-account ID until the next successful sync. To switch, select **Connect another
-account**. Cancel keeps your current connection. Connect replaces the saved
-credentials only after AniList verifies the new token. The previous library
-remains visible until you sync the new account.
+```sh
+brew update
+brew upgrade --formula --build-from-source 4ndrs/apps/anitrack
+```
 
-![Connect another account panel with empty client ID and access token fields](docs/previews/connect.png)
+### Release archive on Linux
 
-The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. List refreshes are manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
+Download `AniTrack-0.4.0-source.tar.gz` and `SHA256SUMS` from the
+[latest release](https://github.com/4ndrs/anitrack/releases/latest).
+Use this archive for offline builds. GitHub’s automatic **Source code**
+downloads omit the Rust dependencies.
+In your download folder, adjust the version below to match the release.
 
-## Find and add anime
+```sh
+name=AniTrack-0.4.0-source
+grep -F "  $name.tar.gz" SHA256SUMS | sha256sum --check - &&
+  tar -xzf "$name.tar.gz" &&
+  cd "$name" &&
+  cargo build --frozen --release &&
+  install -Dm755 target/release/anitrack "$HOME/.local/bin/anitrack"
+```
 
-The **Search** field above your cards filters the current tab offline.
-Click the × in the field to clear your search.
+Run `"$HOME/.local/bin/anitrack"` to open the app. To update, quit AniTrack
+and repeat with the new release.
+
+### Run from a Git checkout
+
+To use your own library, quit AniTrack and run the app from the repository root.
+
+```sh
+cargo run --locked --release
+```
+
+To try the interface with sample data, run the offline demo. It uses
+an in-memory database and never accesses your credentials or the network.
+
+```sh
+cargo run --locked --release --features demo
+```
+
+## Connect to AniList
+
+1. Open **Account** and select **Open AniList developer settings**.
+2. Create an application on AniList. Set its redirect URL to
+   `https://anilist.co/api/v2/oauth/pin`.
+3. In AniTrack, enter the numeric client ID and select
+   **Authorize in browser**.
+4. Approve access on AniList. Paste the access token into AniTrack and
+   select **Connect**. Keep the token private.
+5. Select **Sync list** to import your anime list, covers, scores and notes.
+
+![Connect AniList with the redirect URL, client ID and access token fields](docs/previews/authorize.png)
+
+<details>
+<summary>Switch accounts or renew an expired token</summary>
+
+Under **Account**, select **Connect another account** and authorize again.
+Your current connection stays active until AniTrack verifies the new token.
+Select **Sync list** to load the new library.
+
+![Connect another account with empty client ID and token fields](docs/previews/connect.png)
+
+</details>
+
+## Sync and offline edits
+
+Select **Sync list** to pull in changes from AniList. Refreshes are manual.
+If a sync fails, you can still browse your last saved list.
+
+AniTrack saves edits locally, then sends them to AniList right away.
+**Amber progress** means an edit is waiting for confirmation. When you’re
+back online, select **Sync list** to retry.
+
+Pending edits survive restarts and stay with the account that made them.
+If you also changed an episode count elsewhere, the pending local count
+takes precedence. AniTrack won’t recreate an entry you deleted on AniList.
+
+<details>
+<summary>Refresh missing covers or outdated anime details</summary>
+
+A normal sync retries missing covers. To update episode totals, artwork
+or synopses for titles already in your library, open **Account**, check
+**Refresh all anime details on next sync** and select **Sync list**.
+
+![Account panel with Refresh all anime details on next sync selected](docs/previews/sync.png)
+
+</details>
+
+<details>
+<summary>Resolve a date conflict</summary>
+
+Check that the start date is on or before the finish date. Correct the
+pending entry in the editor, or on AniList if the account’s library isn’t
+on this computer. Select **Sync list** again.
+
+</details>
+
+## Browse your library
+
+Use **Search** above the covers to filter the current tab by title. This
+works offline. Select **×** in the field to see the whole tab again.
 
 ![Completed tab filtered by title with a clear button in Search](docs/previews/search.png)
 
-Select **Find anime** beside My list to open a separate window. Enter a
-title and select **Search** or press Enter to search AniList online. Select
-a result to preview it. You can keep browsing your library while the
-preview is open. Reopening Find anime restores your search for this account.
+Select a cover to open **Anime details**. You can read the synopsis and
+review your progress, score and notes. Press **Escape** or click outside
+the panel to return to the same spot in your list.
 
-After connecting and syncing your account, choose a status (Planning by
-default) and select **Add to list**. AniTrack waits for AniList to confirm
-the addition, then caches it locally.
+![Anime details panel with episode progress, score and synopsis](docs/previews/details.png)
+
+## Find and add anime
+
+Select **Find anime** to search AniList online in a separate window.
+Type a title, press **Enter** and select a result to preview it.
+Reopening the window restores your search for the current account.
+
+Choose a status or keep **Planning**, then select **Add to list**.
+The title appears in your library once AniList confirms the addition.
 
 ![Find anime window with Planning selected and Add to list available](docs/previews/catalog.png)
 
-**View in list** closes Find anime and opens the matching tab filtered by
-title. Close the Account or Anime details panel first if one is open.
-If a title is already on AniList but missing locally, select **Sync list**
-to import it.
+**View in list** takes you to the matching tab and filters it to that title.
+Close any open side panel first. If you added the title on another device,
+select **Sync list** to import it.
 
-![A completed catalog result with the View in list button](docs/previews/listed.png)
+![A completed search result with the View in list button](docs/previews/listed.png)
 
-## Incremental sync
+## Track episodes
 
-**Sync list** compares a compact snapshot of AniList entry IDs, statuses and
-episode counts with SQLite. The same requests cache notes, scores, dates and rewatch counts. It loads catalog details for new titles in batches
-of 50 and retries missing covers. Custom-list duplicates count once. Removals
-are applied only after every chunk and required details request succeeds.
+Hover over a cover or press **Tab** to reach its controls. Select **+**
+to mark an episode as watched or **−** to correct the count.
 
-For fresh catalog information on existing titles (such as episode totals,
-scores or artwork), open **Account**, check **Refresh all anime details on next
-sync**, then select **Sync list**. Unchanged cover URLs retain their cached images.
+![Episode controls and edit pencil on a cover](docs/previews/progress.png)
 
-![Account panel with Refresh all anime details on next sync checked](docs/previews/sync.png)
+| What you do | What changes |
+| --- | --- |
+| Start a title in **Planning** | Moves to **Watching** and fills an empty start date, even if the episode total is unknown. |
+| Finish a title in **Watching** or **Planning** | Moves to **Completed** and fills an empty finish date. |
+| Finish a rewatch | Returns to **Completed** and adds one rewatch, up to 1,000. The original dates stay the same. |
+| Lower the count or change progress for a title on hold or dropped | The status and dates stay the same. |
 
-## Anime details
-
-Click a cover in My list to open a scrollable details pane. Click outside
-it, press Escape or select × to return to the same spot in your list.
-The pane reads cached anime information, progress, scores and notes offline.
-For older libraries, enable **Refresh all anime details on next sync** in
-Account and select **Sync list** once to populate available synopses and
-studio information.
-
-![Anime details panel with completed progress, score and synopsis](docs/previews/details.png)
-
-## Episode progress
-
-After upgrading, select **Sync list** once to associate the cached library
-with your AniList account. Hover over a cover or use Tab to focus its controls.
-Use **−** and **+** to adjust episodes. Starting a planned title moves it
-to **Watching**, even when the episode total is unknown. Reaching the last
-episode of a planned or currently watched title moves it to **Completed**.
 A one-episode movie goes straight from **Planning** to **Completed**.
+AniTrack uses the day you record your progress and keeps existing dates,
+including partial dates. These rules also apply in the editor.
 
-![Episode controls and edit pencil on a completed title](docs/previews/progress.png)
-
-When an episode button or an editor save changes a title’s status, AniTrack
-opens the new tab and fills **Search** with that title, even offline.
-Click the × in **Search** to see the whole tab again.
+When a title changes status, AniTrack opens its new tab and filters the
+list to that title. Select **×** in **Search** to show the rest of the tab.
 
 ![Completed tab filtered to the title that just moved there](docs/previews/progress-completed.png)
 
-AniTrack fills empty start and finish dates with the local day you recorded
-the first and last episodes, including offline. It leaves existing and
-partial dates alone. Finishing a rewatch increases the count and keeps the
-original dates. At the limit, the count stays at 1000. If the count is
-missing, select **Sync list** first. Lowering progress or
-adding episodes while **On hold** or **Dropped** leaves the status and
-dates alone.
+## Edit an entry
 
-AniTrack saves each change in SQLite before sending it to AniList. Once
-AniList confirms the change, its status, dates and rewatch count appear
-in AniTrack. Amber progress means the edit is awaiting confirmation. If the upload
-fails, select **Sync list** to retry. The latest local count takes precedence
-over edits made elsewhere while it was pending. Pending edits survive restarts
-and belong to the account that made them. AniTrack never recreates deleted
-AniList entries. If sync reports a date conflict, correct the
-pending entry’s start or finish date in the editor. If the account isn’t
-cached, correct the date on AniList. Then select **Sync list** again.
+Select the **pencil** on a cover to open the editor. Change the status,
+score, episode count, dates, rewatch count or notes, then select **Save**.
+Scores range from 0 to 10 in steps of 0.1.
 
-## Entry editor
+While the editor is open, you can browse your list, search AniList and
+update progress on other titles. Save or close the draft before editing
+another title, syncing or switching accounts. If you close the editor
+or quit with unsaved changes, **Keep editing** returns you to your draft.
 
-Hover over a cover or tab to its pencil button. Select the pencil to open
-the editor in its own window. You can browse your list, search AniList and
-change progress on other titles while you edit. Save or close the draft
-before editing another title, syncing or switching accounts.
+![Entry editor with status, score, progress, dates, rewatches and notes](docs/previews/editor.png)
 
-Change status, episode progress, score (0–10 in tenths), start and finish
-dates, total rewatches and multiline notes. Type values into the number
-fields or use the small arrows beside each value. Increasing progress follows
-the same rules as the episode controls.
+### Set or clear a date
 
-![Entry editor window showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
+Choose **Start date** or **Finish date**, pick a day and select **Set date**.
+Use the arrow keys to move, **Enter** to confirm or **Escape** to cancel.
+Select **×** beside a date to clear it. Manual changes to dates, status
+and rewatch count take priority over automatic updates.
 
-Open **Start date** or **Finish date**, pick a day, then select **Set date**.
-**Today** selects the current day. Use the arrow keys to move by day or week,
-then press Enter to set the date. Select **Cancel** or press Escape to close
-the calendar without applying the selection. Use the × beside a date to clear it.
+![Start date calendar with a selected day and the Set date button](docs/previews/date-picker.png)
 
-![Entry editor calendar with a day selected and the Set date button visible](docs/previews/date-picker.png)
+### Delete an entry
 
-Your explicit status, date and rewatch choices take precedence, including
-dates you clear. **Save** queues the changes. If you close a changed
-draft or quit AniTrack, a dialog asks what to do. Choose **Keep editing**
-to return to the draft or confirm that you want to discard it.
-
-Sync once to cache all existing notes and other personal fields for offline
-editing. Before that first sync, opening an entry fetches its missing fields
-from AniList. Notes are stored in the local SQLite database. Failed saves
-remain queued for **Sync list**, alongside any pending episode change.
-
-**Delete** requires confirmation and an online connection. It removes the
-entry from AniList and then clears its local data and pending edits.
+Select **Delete** and confirm **Remove entry** to delete a title from
+AniList. This requires an internet connection. Once AniList confirms,
+AniTrack removes the local copy, including notes and pending edits.
 
 ![Confirmation asking whether to remove the selected entry from AniList](docs/previews/delete.png)
 
 ## Personal data and backups
 
-Development and installed builds use the same SQLite file by default.
+Quit AniTrack before copying the database or switching builds. Installed
+and development builds share the same file by default.
 
-- Linux uses `$XDG_DATA_HOME/anitrack/anitrack.sqlite3`, normally
-  `~/.local/share/anitrack/anitrack.sqlite3`.
-- macOS uses `~/Library/Application Support/anitrack/anitrack.sqlite3`.
+- **macOS** — `~/Library/Application Support/anitrack/anitrack.sqlite3`
+- **Linux** — `$XDG_DATA_HOME/anitrack/anitrack.sqlite3`, usually
+  `~/.local/share/anitrack/anitrack.sqlite3`
 
-Close all copies of AniTrack before backing up this file or switching builds.
-It contains the list, synced cover images, notes, pending edits, account ID,
-sync state and window settings. Treat it as private. AniTrack does not encrypt
-the database. A fresh sync cannot recover unsent edits.
+Keep backups private. The database is unencrypted and contains your list,
+covers, notes, account ID, settings and pending edits. A fresh sync can’t
+recover changes you haven’t sent.
 
-On Linux, older Dioxus builds may leave WebKitGTK browser data and caches
-in directories named `anitrack-<hash>` under `~/.local/share` and `~/.cache`.
-The Slint build continues to use the main `anitrack` data directory and
-cached covers in SQLite.
-
-The Secret Service or Keychain entry (service `anitrack`, account `anilist`)
-holds the token and cached AniList identity. Restoring SQLite alone on a
-new machine requires reconnecting. The bundle ID `dev.4ndrs.anitrack` is
-independent of these paths and the numeric AniList OAuth client ID you enter
-during authorization.
+Your token is stored separately in macOS Keychain or your Linux desktop
+keyring. If you restore the database on another computer, reconnect to AniList.
 
 ## License
 
