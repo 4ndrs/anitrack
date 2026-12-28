@@ -634,7 +634,7 @@ fn pinned_tabs_keep_library_scroll_depth() {
 #[test]
 fn pinned_tabs_carry_the_clamped_depth_back_to_the_longer_list() {
     let mut app = OffscreenApp::new();
-    // Watching has three rows, Completed has two and On hold fits.
+    // Watching has three rows and Completed has two.
     app.resize(PhysicalSize::new(900, 940));
     app.settle();
     // At the end of Completed, the search field is still visible below the tabs.
@@ -656,9 +656,13 @@ fn pinned_tabs_carry_the_clamped_depth_back_to_the_longer_list() {
     assert_eq!(app.app().get_tab(), 0);
     assert!(search(&app) == clamped, "search should stay in place");
 
-    app.click((300., 100.)); // On hold
+    // Make Completed fit while Watching still has room for the carried offset.
+    app.resize(PhysicalSize::new(900, 1200));
     app.settle();
-    assert_eq!(app.app().get_tab(), 2);
+    assert!(search(&app) == clamped, "Watching should still be scrolled");
+    app.click(PINNED_COMPLETED);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 1);
     app.click(WATCHING);
     app.settle();
     assert_eq!(app.app().get_tab(), 0);
