@@ -13,6 +13,24 @@ use serde_json::{Map, Value};
 use std::{rc::Rc, sync::Arc};
 use tokio::sync::mpsc::UnboundedSender;
 
+pub(crate) fn last_sync_message(stored: Option<&str>) -> slint::SharedString {
+    let Some(stored) = stored else {
+        return "Not synced yet".into();
+    };
+    // SQLite stores the full label in UTC. Resolve the local offset at the
+    // sync instant, which can differ from today's daylight-saving offset.
+    let Ok(utc) =
+        chrono::NaiveDateTime::parse_from_str(stored, "Last synced %Y-%m-%d %H:%M:%S UTC")
+    else {
+        return stored.into();
+    };
+    let local = utc.and_utc().with_timezone(&chrono::Local);
+    local
+        .format("Last synced %Y-%m-%d %H:%M:%S")
+        .to_string()
+        .into()
+}
+
 enum Backend {
     Live(UnboundedSender<Job>),
     #[cfg(any(test, feature = "demo"))]
@@ -164,12 +182,7 @@ impl Session {
                     .map(|edit| (edit.id, Arc::new(edit)))
                     .collect();
                 self.library.connect(app);
-                app.set_message(
-                    snapshot
-                        .last_sync
-                        .unwrap_or_else(|| "Not synced yet".into())
-                        .into(),
-                );
+                app.set_message(last_sync_message(snapshot.last_sync.as_deref()));
             }
             Err(_) => {
                 self.owner = None;
@@ -819,6 +832,40 @@ mod tests {
         };
         state.receive(&app, Event::Loaded(Ok(snapshot), Some(profile(7))));
         (ui, state, jobs)
+    }
+
+    #[test]
+    fn last_sync_uses_local_time_at_startup_and_after_sync() {
+        use chrono::{Local, TimeZone};
+
+        let (ui, mut state, _) = session();
+        let app = ui.global::<App>();
+        assert_eq!(app.get_message(), "Not synced yet");
+        let snapshot = |stamp| {
+            Ok(Snapshot {
+                entries: vec![],
+                owner: Some(7),
+                pending: vec![],
+                last_sync: Some(stamp),
+            })
+        };
+        // Start with known local times on opposite sides of midnight and
+        // in different seasons, then supply their UTC instants as SQLite does.
+        let winter = Local.with_ymd_and_hms(2025, 1, 15, 0, 15, 12).unwrap();
+        let summer = Local.with_ymd_and_hms(2025, 7, 14, 23, 58, 34).unwrap();
+        let cached = snapshot(format!("Last synced {} UTC", winter.naive_utc()));
+        state.receive(&app, Event::Loaded(cached, Some(profile(7))));
+        assert_eq!(app.get_message(), "Last synced 2025-01-15 00:15:12");
+
+        let fresh = snapshot(format!("Last synced {} UTC", summer.naive_utc()));
+        state.receive(&app, Event::Synced(Ok(true), fresh, Some(profile(7))));
+        assert_eq!(app.get_message(), "Last synced 2025-07-14 23:58:34");
+
+        state.receive(
+            &app,
+            Event::Loaded(snapshot("previous".into()), Some(profile(7))),
+        );
+        assert_eq!(app.get_message(), "previous");
     }
 
     #[test]

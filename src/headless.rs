@@ -273,6 +273,10 @@ fn library_notices_keep_the_tabs_and_cards_in_place() {
 #[test]
 fn library_search_progress_and_sticky_tabs() {
     let mut app = OffscreenApp::new();
+    app.app()
+        .set_message(crate::controller::last_sync_message(Some(
+            "Last synced 2025-07-14 22:35:12 UTC",
+        )));
     app.click(COMPLETED);
     app.move_to((20., 750.));
     app.settle();
@@ -282,6 +286,7 @@ fn library_search_progress_and_sticky_tabs() {
     let completed_count = completed.row_count();
     assert!(completed_count > 1);
     app.capture("library");
+    app.app().set_message("Sync complete".into());
 
     app.shortcut("f");
     app.type_text(first.title.as_str());

@@ -8,6 +8,8 @@ fictional library data. The published 0.3.0 packages use Dioxus.
 
 [Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
 
+The **Last synced** time in the library header uses your computer’s local time zone.
+
 ![Completed tab with cached covers and episode counts](docs/previews/library.png)
 
 ## Install and update on macOS with Homebrew
