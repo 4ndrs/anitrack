@@ -50,9 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     frame::init()?;
     let (ui, desktop) = create_app()?;
     ui.run()?;
-    if let Some(size) = desktop.pending_size.take() {
-        storage::save_window_size(size);
-    }
+    window::save_pending(&ui, &desktop.pending_size);
     Ok(())
 }
 

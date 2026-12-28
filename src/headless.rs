@@ -347,7 +347,11 @@ fn startup_keeps_a_resize_made_before_the_saved_size_arrives() {
     app.resize(NARROW);
     app.desktop.receive(Event::WindowSize(Some((900, 600))));
     assert_eq!(app.ui.window().size(), NARROW);
+    crate::window::save_pending(&app.ui, &app.desktop.pending_size);
     assert_eq!(app.desktop.pending_size.get(), Some((560, 800)));
+    app.desktop.receive(Event::LibraryLoaded(Ok(cached_list())));
+    crate::window::save_pending(&app.ui, &app.desktop.pending_size);
+    assert_eq!(app.desktop.pending_size.get(), None);
 }
 
 #[test]
@@ -426,6 +430,10 @@ fn startup_read_failure_replaces_placeholders_with_a_storage_error() {
         "Could not read your saved list",
         "Check local storage, then reopen AniTrack.",
     );
+    // The settings table can still be writable when the entries query fails.
+    app.desktop.pending_size.set(Some((900, 600)));
+    crate::window::save_pending(&app.ui, &app.desktop.pending_size);
+    assert_eq!(app.desktop.pending_size.get(), None);
 }
 
 fn cached_list() -> Snapshot {
