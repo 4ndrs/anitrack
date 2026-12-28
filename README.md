@@ -3,8 +3,9 @@
 A desktop anime list for macOS and Linux. Your last synced list and cover
 images are available offline in SQLite. List edits are sent to AniList.
 
-The screenshots show the Slint interface from the current source tree with
-real anime titles and cover art, and fictional user data. The published 0.3.0 packages use Dioxus.
+AniTrack 0.4.0 uses Slint. The screenshots come from a prerelease build
+that displays version 0.3.0. They show real anime titles and cover art with
+fictional user data.
 
 [Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
 
@@ -46,14 +47,14 @@ DMG installs and GitHub Actions builds.
 
 ### AppImage on x86_64
 
-Download `AniTrack-0.3.0-x86_64.AppImage` and `SHA256SUMS` from the
+Download `AniTrack-0.4.0-x86_64.AppImage` and `SHA256SUMS` from the
 [latest release](https://github.com/4ndrs/anitrack/releases/latest) into the
-same directory. Run these commands there and replace `0.3.0` with the
+same directory. Run these commands there and replace `0.4.0` with the
 version you downloaded.
 
 ```sh
-grep -F '  AniTrack-0.3.0-x86_64.AppImage' SHA256SUMS | sha256sum --check - &&
-  install -Dm755 AniTrack-0.3.0-x86_64.AppImage "$HOME/.local/bin/anitrack" &&
+grep -F '  AniTrack-0.4.0-x86_64.AppImage' SHA256SUMS | sha256sum --check - &&
+  install -Dm755 AniTrack-0.4.0-x86_64.AppImage "$HOME/.local/bin/anitrack" &&
   "$HOME/.local/bin/anitrack"
 ```
 
@@ -65,20 +66,20 @@ then repeat the commands with the new version.
 
 ### Build a release from source
 
-For the published 0.3.0 release, install stable Rust and the development
-packages for SQLite, OpenSSL, D-Bus, GTK 3, WebKitGTK 4.1 and xdotool.
-Use your distribution's equivalents. The archive includes the generated CSS.
+Install Rust 1.96 or later and the development libraries for SQLite, D-Bus
+and Fontconfig. On Ubuntu, see the [build dependencies script](scripts/linux-build-deps.sh).
+Use your distribution's equivalents and the [Linux runtime requirements](docs/releases.md#linux).
 
-Download the vendored `AniTrack-0.3.0-source.tar.gz` and `SHA256SUMS` from
+Download the vendored `AniTrack-0.4.0-source.tar.gz` and `SHA256SUMS` from
 the [latest release](https://github.com/4ndrs/anitrack/releases/latest). The
 release tarball includes vendored dependencies. GitHub’s automatic **Source
 code** archives omit them. From the download directory, substitute the version
 you downloaded.
 
 ```sh
-grep -F '  AniTrack-0.3.0-source.tar.gz' SHA256SUMS | sha256sum --check - &&
-  tar -xzf AniTrack-0.3.0-source.tar.gz &&
-  cd AniTrack-0.3.0-source &&
+grep -F '  AniTrack-0.4.0-source.tar.gz' SHA256SUMS | sha256sum --check - &&
+  tar -xzf AniTrack-0.4.0-source.tar.gz &&
+  cd AniTrack-0.4.0-source &&
   cargo build --frozen --release &&
   install -Dm755 target/release/anitrack "$HOME/.local/bin/anitrack" &&
   "$HOME/.local/bin/anitrack"
@@ -103,17 +104,17 @@ eselect repository add 4ndrs git https://github.com/4ndrs/gentoo-overlay.git
 emaint sync -r 4ndrs
 ```
 
-On stable amd64, add this entry to `/etc/portage/package.accept_keywords`
+Once the matching 0.4.0 ebuild is available, add this entry on stable amd64 to `/etc/portage/package.accept_keywords`
 or a file inside it if it is a directory.
 
 ```text
-=media-video/anitrack-0.3.0::4ndrs ~amd64
+=media-video/anitrack-0.4.0::4ndrs ~amd64
 ```
 
 Install as root.
 
 ```sh
-emerge --ask =media-video/anitrack-0.3.0::4ndrs
+emerge --ask =media-video/anitrack-0.4.0::4ndrs
 ```
 
 To upgrade, quit AniTrack, sync the overlay with `emaint sync -r 4ndrs`,
