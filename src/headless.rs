@@ -13,6 +13,7 @@ use slint::{
 };
 
 use crate::desktop::{Desktop, View};
+use crate::worker::{Event, Job, Snapshot};
 use crate::{App, AppWindow, PanelWindow, create_with_fixtures, fixtures};
 
 const DESKTOP: PhysicalSize = PhysicalSize::new(1280, 800);
@@ -114,21 +115,30 @@ impl OffscreenApp {
         Self::build(|| create_with_fixtures(fixtures::library()))
     }
 
-    fn build(
-        build_ui: impl FnOnce() -> Result<(AppWindow, Rc<Desktop>), slint::PlatformError>,
-    ) -> Self {
+    fn build(build_ui: impl FnOnce() -> Result<crate::DesktopApp, slint::PlatformError>) -> Self {
+        Self::render(|| {
+            let (ui, desktop) = build_ui()?;
+            // Keep the in-memory controller and render controls as they appear in production.
+            let state = ui.global::<App>();
+            assert!(state.get_demo(), "Expected an isolated demo session");
+            state.set_demo(false);
+            state.set_message("Sync complete".into());
+            state.set_account_name("Evening Post".into());
+            Ok((ui, desktop))
+        })
+    }
+
+    fn starting() -> (Self, tokio::sync::mpsc::UnboundedReceiver<Job>) {
+        // Drive startup events directly, without a worker, credential store or live database.
+        let (send, jobs) = tokio::sync::mpsc::unbounded_channel();
+        let app = Self::render(|| Desktop::build(crate::Session::live(send)));
+        (app, jobs)
+    }
+
+    fn render(build_ui: impl FnOnce() -> Result<crate::DesktopApp, slint::PlatformError>) -> Self {
         let (window, clock) = setup_controller_test();
         let (ui, desktop) = build_ui().expect("build test component");
         ui.set_offscreen(true);
-        // Keep the in-memory controller and render controls as they appear in production.
-        let state = ui.global::<App>();
-        assert!(
-            state.get_demo(),
-            "The offscreen renderer requires an isolated session"
-        );
-        state.set_demo(false);
-        state.set_message("Sync complete".into());
-        state.set_account_name("Evening Post".into());
         ui.show().expect("initialize component in memory");
         ui.window()
             .dispatch_event(WindowEvent::WindowActiveChanged(true));
@@ -201,6 +211,31 @@ impl OffscreenApp {
             .take(y.len())
             .flat_map(|row| row[x.clone()].iter().copied())
             .collect()
+    }
+
+    // A horizontal slice through the tab labels catches the solid count bars
+    // without depending on the platform font or each label's exact width.
+    fn tab_placeholders(&self) -> usize {
+        let width = self.size.width as usize;
+        let background = self.pixels[221 * width + 24];
+        self.region(48..width - 48, 221..222)
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() >= 10 && run[0] != background)
+            .count()
+    }
+
+    fn assert_library_panel(&self, title: &str, hint: &str) {
+        assert_eq!(self.app().get_empty_title(), title);
+        assert_eq!(self.app().get_empty_hint(), hint);
+        let background = self.pixels[500 * DESKTOP.width as usize + 24];
+        let panel = self.pixels[500 * DESKTOP.width as usize + 90];
+        assert_ne!(panel, background);
+        assert!(
+            self.region(480..800, 454..540)
+                .iter()
+                .any(|pixel| *pixel != panel)
+        );
+        assert_eq!(self.pixels[620 * DESKTOP.width as usize + 90], background);
     }
 
     fn capture(&self, name: &str) {
@@ -308,6 +343,229 @@ impl WindowInput for PanelWindow {
     fn input_window(&self) -> &Window {
         self.window()
     }
+}
+
+#[test]
+fn startup_restores_the_saved_size_when_it_arrives() {
+    let (app, _jobs) = OffscreenApp::starting();
+    app.desktop.receive(Event::WindowSize(Some((900, 600))));
+    assert_eq!(app.ui.window().size(), PhysicalSize::new(900, 600));
+}
+
+#[test]
+fn startup_keeps_a_resize_made_before_the_saved_size_arrives() {
+    let (mut app, _jobs) = OffscreenApp::starting();
+    app.resize(NARROW);
+    app.desktop.receive(Event::WindowSize(Some((900, 600))));
+    assert_eq!(app.ui.window().size(), NARROW);
+    crate::window::save_pending(&app.ui, &app.desktop.pending_size);
+    assert_eq!(app.desktop.pending_size.get(), Some((560, 800)));
+    app.desktop.receive(Event::LibraryLoaded(Ok(cached_list())));
+    crate::window::save_pending(&app.ui, &app.desktop.pending_size);
+    assert_eq!(app.desktop.pending_size.get(), None);
+}
+
+#[test]
+fn startup_does_not_report_an_empty_or_disconnected_library() {
+    let (mut app, _jobs) = OffscreenApp::starting();
+    app.frame(80);
+    app.capture("startup");
+    let background = app.pixels[420 * DESKTOP.width as usize + 24];
+    for (area, x, y) in [
+        ("connection hint", 48..600, 162..188),
+        ("title count", 1110..1232, 348..370),
+        ("empty list", 48..1232, 420..550),
+    ] {
+        assert!(
+            app.region(x, y).iter().all(|pixel| *pixel == background),
+            "unexpected {area} before loading the library"
+        );
+    }
+    // Compare the entire strip so the check also works with wider system fonts.
+    let tabs = app.region(48..950, 192..251);
+    app.app().set_counts([99; 6].into());
+    app.frame(20);
+    assert!(tabs == app.region(48..950, 192..251));
+    app.click(COMPLETED);
+    app.click(SEARCH);
+    app.type_text("morning");
+    assert_eq!(app.app().get_tab(), 1);
+    assert_eq!(app.app().get_query(), "morning");
+}
+
+#[test]
+fn startup_placeholders_wait_for_a_slow_read_and_make_way_for_a_real_empty_list() {
+    let (mut app, _jobs) = OffscreenApp::starting();
+    let background = app.pixels[500 * DESKTOP.width as usize + 24];
+    app.frame(149);
+    assert_eq!(app.tab_placeholders(), 0);
+    assert_eq!(app.pixels[500 * DESKTOP.width as usize + 90], background);
+    app.frame(1);
+    app.capture("startup-loading");
+    assert_eq!(app.tab_placeholders(), crate::TABS.len());
+    let poster = app.pixels[500 * DESKTOP.width as usize + 90];
+    assert_ne!(poster, background, "the slow read still has a blank grid");
+    assert_eq!(app.pixels[500 * DESKTOP.width as usize + 235], background);
+    let placeholders = app.region(48..1232, 192..780);
+    app.frame(500);
+    assert!(placeholders == app.region(48..1232, 192..780));
+    app.resize(NARROW);
+    app.capture("startup-narrow");
+    assert_ne!(app.pixels[470 * NARROW.width as usize + 40], background);
+    app.resize(DESKTOP);
+    app.desktop.receive(Event::LibraryLoaded(Ok(Snapshot {
+        entries: vec![],
+        owner: None,
+        pending: vec![],
+        last_sync: None,
+    })));
+    assert!(app.app().get_empty_hint().is_empty());
+    app.frame(0);
+    assert_eq!(app.tab_placeholders(), 0);
+    app.desktop.receive(Event::AccountRestored(None));
+    app.settle();
+    app.capture("startup-empty");
+    app.assert_library_panel(
+        "Nothing here yet",
+        "Connect your AniList account and sync your list.",
+    );
+}
+
+#[test]
+fn startup_read_failure_replaces_placeholders_with_a_storage_error() {
+    let (mut app, _jobs) = OffscreenApp::starting();
+    app.frame(180);
+    app.desktop
+        .receive(Event::LibraryLoaded(Err("read failed".into())));
+    app.desktop.receive(Event::AccountRestored(None));
+    app.settle();
+    app.capture("startup-failed");
+    assert_eq!(app.tab_placeholders(), 0);
+    assert!(!app.app().get_can_edit());
+    app.assert_library_panel(
+        "Could not read your saved list",
+        "Check local storage, then reopen AniTrack.",
+    );
+    // The settings table can still be writable when the entries query fails.
+    app.desktop.pending_size.set(Some((900, 600)));
+    crate::window::save_pending(&app.ui, &app.desktop.pending_size);
+    assert_eq!(app.desktop.pending_size.get(), None);
+}
+
+fn cached_list() -> Snapshot {
+    Snapshot {
+        entries: fixtures::library()
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .filter(|entry| entry.status != "UNLISTED")
+            .collect(),
+        owner: Some(7),
+        pending: vec![],
+        last_sync: Some("Last synced 2026-01-01 10:00:00 UTC".into()),
+    }
+}
+
+#[test]
+fn startup_allows_local_browsing_while_the_account_is_pending() {
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    let cache = cached_list();
+    let title = cache
+        .entries
+        .iter()
+        .find(|entry| entry.status == "COMPLETED")
+        .unwrap()
+        .title
+        .clone();
+    app.click(COMPLETED);
+    app.app().set_query(title.clone().into());
+    app.desktop.receive(Event::LibraryLoaded(Ok(cache)));
+    app.frame(20);
+    assert_eq!(app.app().get_rows().row_count(), 1);
+    assert_eq!(app.app().get_query(), title);
+    assert!(!app.app().get_can_edit(), "the account is still unknown");
+    app.click(EDIT);
+    assert!(app.desktop.child(View::Editor).is_none());
+    app.app().invoke_sync_list();
+    assert!(jobs.try_recv().is_err());
+    app.click(COVER);
+    assert_eq!(app.app().get_panel(), "details");
+    app.key(Key::Escape);
+    assert!(app.app().get_panel().is_empty());
+    app.desktop.receive(Event::AccountRestored(None));
+    assert!(app.app().get_can_edit());
+    assert!(!app.app().get_can_add());
+}
+
+#[test]
+fn startup_only_offers_to_retry_pending_edits_for_the_matching_account() {
+    let (app, _jobs) = OffscreenApp::starting();
+    let mut list = cached_list();
+    list.pending.push(crate::storage::Edit {
+        user_id: 7,
+        id: list.entries[0].id,
+        progress: 5,
+        patch: None,
+    });
+    app.desktop.receive(Event::LibraryLoaded(Ok(list)));
+    assert_eq!(app.app().get_library_notice(), "Saved locally · 1 pending.");
+    let mut profile = crate::sync::Profile {
+        id: Some(8),
+        name: None,
+        avatar_url: None,
+    };
+    app.desktop
+        .receive(Event::AccountRestored(Some(profile.clone())));
+    assert!(!app.app().get_can_edit());
+    assert_eq!(app.app().get_library_notice(), "Saved locally · 1 pending.");
+    profile.id = Some(7);
+    app.desktop.receive(Event::Connected(Ok(profile)));
+    assert!(
+        app.app()
+            .get_library_notice()
+            .contains("Select Sync list to retry")
+    );
+}
+
+#[test]
+fn startup_fast_cache_stays_visible_through_account_restore_and_failed_sync() {
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    let profile = crate::sync::Profile {
+        id: Some(7),
+        name: None,
+        avatar_url: None,
+    };
+    let tabs = app.region(48..760, 248..251);
+    app.desktop.receive(Event::LibraryLoaded(Ok(cached_list())));
+    app.frame(20);
+    assert!(app.app().get_rows().row_count() > 0);
+    app.capture("startup-cached");
+    assert_eq!(app.tab_placeholders(), 0);
+    let library = app.region(48..1232, 192..780);
+    app.frame(400);
+    assert!(
+        tabs == app.region(48..760, 248..251),
+        "counts moved the tab underline"
+    );
+    assert!(library == app.region(48..1232, 192..780));
+    app.desktop
+        .receive(Event::AccountRestored(Some(profile.clone())));
+    app.settle();
+    app.capture("startup-ready");
+    assert!(app.app().get_can_edit() && app.app().get_can_add());
+    assert!(jobs.try_recv().is_err(), "startup must not trigger a sync");
+    app.app().invoke_sync_list();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+    app.settle();
+    assert!(library == app.region(48..1232, 192..780));
+    app.desktop.receive(Event::Synced(
+        Err("offline".into()),
+        Err("read failed".into()),
+        Some(profile),
+    ));
+    app.settle();
+    assert!(app.app().get_message().starts_with("Sync failed"));
+    assert!(app.app().get_library_ready());
+    assert!(library == app.region(48..1232, 192..780));
 }
 
 #[test]

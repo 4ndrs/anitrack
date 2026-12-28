@@ -25,12 +25,35 @@ export struct Anime {
     finish: string,
 }
 
+export enum LibraryState { loading, ready, failed }
+
 export global App {
+    in-out property <LibraryState> library-state;
+    out property <bool> library-ready: self.library-state == LibraryState.ready;
+    out property <string> empty-title: self.library-state == LibraryState.failed
+        ? "Could not read your saved list"
+        : self.library-ready && self.rows.length == 0 ? "Nothing here yet" : "";
+    out property <string> empty-hint: self.library-state == LibraryState.failed
+        ? "Check local storage, then reopen AniTrack."
+        : self.empty-title == "" || self.restoring-account ? ""
+        : !self.connected ? "Connect your AniList account and sync your list."
+        : "Try a different search or status.";
+    out property <bool> can-sync: !self.demo && self.connected && self.editing-id == 0
+        && !self.busy && !self.sending && self.panel == "";
+    out property <string> library-notice: self.sending ? "Saving changes…"
+        : self.pending > 0 ? "Saved locally · \{self.pending} pending."
+            + (self.can-sync && self.can-add ? " Select Sync list to retry." : "")
+        : !self.library-ready || self.busy ? ""
+        : !self.connected ? "Open Account to connect to AniList."
+        : !self.can-edit ? "Sync list to enable editing for this account."
+        : "";
     in-out property <bool> demo;
     in-out property <int> editing-id;
     in-out property <bool> library-covered;
     in-out property <bool> library-busy;
     in-out property <bool> busy;
+    in-out property <bool> restoring-account;
+    out property <bool> can-view-details: self.library-ready && (!self.busy || self.restoring-account);
     in-out property <bool> sending;
     in-out property <bool> fields-unavailable;
     in-out property <bool> partial-start;

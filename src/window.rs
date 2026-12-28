@@ -1,18 +1,42 @@
-use crate::{PanelWindow, storage};
+use crate::{App, AppWindow, LibraryState, PanelWindow, storage};
 use slint::{
     ComponentHandle, LogicalSize, PhysicalPosition, Timer, TimerMode, Window,
     winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-/// Restore logical dimensions across displays. The native event filter is only
-/// installed on the production window, never on a demo or offscreen test.
-pub fn remember(window: &Window, saved: Option<(u32, u32)>) -> Rc<Cell<Option<(u32, u32)>>> {
-    if let Some((width, height)) = saved {
-        window.set_size(LogicalSize::new(width as f32, height as f32));
+pub type PendingSize = Rc<Cell<Option<(u32, u32)>>>;
+
+pub fn save_pending(ui: &AppWindow, state: &PendingSize) {
+    // A long startup SELECT can still hold SQLite's read lock when the
+    // resize timer fires. Keep that size pending for the next resize or exit.
+    if ui.global::<App>().get_library_state() != LibraryState::Loading
+        && let Some(size) = state.take()
+    {
+        storage::save_window_size(size);
     }
-    let pending = Rc::new(Cell::new(None));
-    let state = pending.clone();
+}
+
+/// Start saving resizes only after the worker finishes opening the database.
+pub fn remember(ui: &AppWindow, saved: Option<(u32, u32)>, state: PendingSize) {
+    let window = ui.window();
+    let initial = LogicalSize::new(ui.get_initial_width(), ui.get_initial_height());
+    if !window.is_maximized() && !window.is_fullscreen() && !window.is_minimized() {
+        if window.is_visible() && window.size() != initial.to_physical(window.scale_factor()) {
+            // The user or window manager already changed the size while SQLite opened.
+            let size = window.size().to_logical(window.scale_factor());
+            state.set(Some((
+                size.width.round() as u32,
+                size.height.round() as u32,
+            )));
+        } else if let Some((width, height)) = saved {
+            window.set_size(LogicalSize::new(width as f32, height as f32));
+        }
+    }
+    if ui.get_offscreen() {
+        return;
+    }
+    let weak = ui.as_weak();
     let timer = Timer::default();
     window.on_winit_window_event(move |window, event| {
         if let WindowEvent::Resized(size) = event
@@ -28,12 +52,13 @@ pub fn remember(window: &Window, saved: Option<(u32, u32)>) -> Rc<Cell<Option<(u
             if size.width > 0 && size.height > 0 {
                 state.set(Some((size.width, size.height)));
                 let state = state.clone();
+                let weak = weak.clone();
                 timer.start(
                     TimerMode::SingleShot,
                     Duration::from_millis(350),
                     move || {
-                        if let Some(size) = state.take() {
-                            storage::save_window_size(size);
+                        if let Some(ui) = weak.upgrade() {
+                            save_pending(&ui, &state);
                         }
                     },
                 );
@@ -41,7 +66,6 @@ pub fn remember(window: &Window, saved: Option<(u32, u32)>) -> Rc<Cell<Option<(u
         }
         EventResult::Propagate
     });
-    pending
 }
 
 pub fn focus(window: &Window) {

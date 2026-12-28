@@ -1,10 +1,10 @@
-import { App, Anime } from "types.slint";
+import { App, Anime, LibraryState } from "types.slint";
 import { CloseButton } from "controls.slint";
 import { Library } from "library.slint";
 import { Panels } from "panels.slint";
 import { Catalog } from "catalog.slint";
 import { Editor, Confirmation } from "editor.slint";
-export { App, Anime }
+export { App, Anime, LibraryState }
 export { Calendar, CalendarDate } from "date-field.slint";
 
 export component AppWindow inherits Window {
@@ -13,8 +13,10 @@ export component AppWindow inherits Window {
     resize-border-width: 6px;
     icon: @image-url("../packaging/icons/anitrack.svg");
     background: #0b1622;
-    preferred-width: 1280px;
-    preferred-height: 800px;
+    out property <length> initial-width: 1280px;
+    out property <length> initial-height: 800px;
+    preferred-width: initial-width;
+    preferred-height: initial-height;
     min-width: 480px;
     min-height: 480px;
     forward-focus: keys;
