@@ -1,8 +1,14 @@
 # AniTrack
 
-A desktop anime list for macOS and Linux, built with Dioxus and SQLite. Your last synced list and cover images are available offline. List edits are sent to AniList.
+A desktop anime list for macOS and Linux. Your last synced list and cover
+images are available offline in SQLite. List edits are sent to AniList.
+
+The screenshots show the Slint interface from the current source tree with
+real anime titles and cover art, and fictional user data. The published 0.3.0 packages use Dioxus.
 
 [Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
+
+The **Last synced** time in the library header uses your computer’s local time zone.
 
 ![Completed tab with cached covers and episode counts](docs/previews/library.png)
 
@@ -59,10 +65,9 @@ then repeat the commands with the new version.
 
 ### Build a release from source
 
-Install stable Rust and the native development libraries listed in
-[the Ubuntu build dependencies script](scripts/linux-build-deps.sh). Use your
-distribution's equivalents when building elsewhere. The build uses the
-checked-in CSS and needs neither Node nor the Dioxus CLI.
+For the published 0.3.0 release, install stable Rust and the development
+packages for SQLite, OpenSSL, D-Bus, GTK 3, WebKitGTK 4.1 and xdotool.
+Use your distribution's equivalents. The archive includes the generated CSS.
 
 Download the vendored `AniTrack-0.3.0-source.tar.gz` and `SHA256SUMS` from
 the [latest release](https://github.com/4ndrs/anitrack/releases/latest). The
@@ -80,8 +85,9 @@ grep -F '  AniTrack-0.3.0-source.tar.gz' SHA256SUMS | sha256sum --check - &&
 ```
 
 To update, quit AniTrack and repeat with the new archive and checksums.
-If you build from a Git checkout, use `cargo build --locked --release`
-to fetch dependencies from Cargo, then use the same install command.
+For a Git checkout of the current Slint source, install the development
+dependencies below and run `cargo build --locked --release`. You can install
+the resulting binary with the same `install` command.
 
 ### Gentoo overlay
 
@@ -122,7 +128,18 @@ for switching between release and live packages.
 
 ## Run from source for development
 
-Install Rust and the Dioxus 0.7 CLI, then run `npm install`, `npm run css`, and `dx serve --desktop`. Re-run `npm run css` after changing Tailwind classes or styles. Linux also needs the system libraries listed in the Dioxus desktop documentation, including WebKitGTK and GTK development packages, plus a running Secret Service provider for storing the access token.
+Install Rust 1.96 or later. On macOS, install the Xcode command line tools.
+On Linux, use the [Ubuntu build dependencies script](scripts/linux-build-deps.sh)
+or your distribution's equivalents for SQLite, D-Bus, Fontconfig and the
+Wayland or X11 libraries, including xkbcommon. Connect to AniList from a Linux
+desktop session with a running Secret Service provider. Slint uses winit and
+the FemtoVG wgpu renderer, with a software fallback when GPU initialization fails.
+Vulkan is optional.
+
+Run `cargo run --locked` from the repository root to use your normal profile.
+For a desktop preview with fictional entries and simulated AniList actions,
+run `cargo run --locked --features demo`. Demo mode uses isolated
+fixture data and never accesses your saved credentials or the network.
 
 ## Check the version
 
@@ -130,7 +147,7 @@ Open **Account** to see the running version in the lower-left corner, even
 before connecting to AniList. From a terminal, run `anitrack -v` or
 `anitrack --version` to print the same line without opening a window.
 
-![Signed-out Account pane showing AniTrack 0.2.2 in the lower-left corner](docs/previews/version.png)
+![Signed-out Account panel showing the AniTrack version in the lower-left corner](docs/previews/version.png)
 
 ## Connect
 
@@ -145,18 +162,18 @@ account**. Cancel keeps your current connection. Connect replaces the saved
 credentials only after AniList verifies the new token. The previous library
 remains visible until you sync the new account.
 
-![Account panel with the client ID and access token fields empty](docs/previews/connect.png)
+![Connect another account panel with empty client ID and access token fields](docs/previews/connect.png)
 
 The token is stored in the OS credential store. The SQLite database is stored in the platform's application data directory. List refreshes are manual. Cover images are downloaded during sync and cached in SQLite; failed cover downloads are retried on the next sync. AniList tokens expire and require authorization again.
 
 ## Find and add anime
 
-Select **Find anime** beside My list, enter a title, and press Enter. Search
+Select **Find anime** beside My list, enter a title, and select **Search** or press Enter. Search
 covers the AniList anime catalog and requires an internet connection. Select
 a result to preview it. The Search field above your own cards still filters
 the current tab offline. Click the × in the field to clear your search.
 
-![Completed tab filtered by “lantern” with a clear button in Search](docs/previews/search.png)
+![Completed tab filtered by title with a clear button in Search](docs/previews/search.png)
 
 After connecting and syncing your account, choose a status (Planning by
 default) and select **Add to list**. AniTrack waits for AniList to confirm
@@ -191,12 +208,12 @@ For older libraries, enable **Refresh all anime details on next sync** in
 Account and select **Sync list** once to populate available synopses and
 studio information.
 
-![Fate/Apocrypha details with completed progress, score and synopsis](docs/previews/details.png)
+![Anime details panel with completed progress, score and synopsis](docs/previews/details.png)
 
 ## Episode progress
 
 After upgrading, select **Sync list** once to associate the cached library
-with your AniList account. Hover over a cover or tab to the circular controls.
+with your AniList account. Hover over a cover or use Tab to focus its controls.
 Use **−** and **+** to adjust episodes. Starting a planned title moves it
 to **Watching**, even when the episode total is unknown. Reaching the last
 episode of a planned or currently watched title moves it to **Completed**.
@@ -208,7 +225,7 @@ When an episode button or an editor save changes a title’s status, AniTrack
 opens the new tab and fills **Search** with that title, even offline.
 Click the × in **Search** to see the whole tab again.
 
-![Completed tab showing Lanterns of the Tide at 1/1 episode with a clear button beside the title in Search](docs/previews/progress-completed.png)
+![Completed tab filtered to the title that just moved there](docs/previews/progress-completed.png)
 
 AniTrack fills empty start and finish dates with the local day you recorded
 the first and last episodes, including offline. It leaves existing and
@@ -224,20 +241,31 @@ in AniTrack. Amber progress means the edit is awaiting confirmation. If the uplo
 fails, select **Sync list** to retry. The latest local count takes precedence
 over edits made elsewhere while it was pending. Pending edits survive restarts
 and belong to the account that made them. AniTrack never recreates deleted
-AniList entries. If a pending date conflicts with a date on AniList, the
-editor shows both dates. Correct the start or finish date before saving
-other changes to that entry. If the account isn’t cached, correct the
-conflicting date on AniList instead. Then select **Sync list** again.
+AniList entries. If sync reports a date conflict, correct the
+pending entry’s start or finish date in the editor. If the account isn’t
+cached, correct the date on AniList. Then select **Sync list** again.
 
 ## Entry editor
 
-Hover over a cover and select the pencil to edit status, episode progress,
-score (0–10 in tenths), start and finish dates, total rewatches and multiline
-notes. Increasing progress follows the same rules as the episode controls.
-Your explicit status, date and rewatch choices take precedence, including
-dates you clear. Save queues the changes. Cancel discards the draft.
+Hover over a cover or tab to its pencil button. Open the editor to change
+status, episode progress, score (0–10 in tenths), start and finish dates,
+total rewatches and multiline notes. Type values into the number fields
+or use the small arrows beside each value. Increasing progress follows
+the same rules as the episode controls.
 
 ![Entry editor showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
+
+Open **Start date** or **Finish date**, pick a day, then select **Set date**.
+**Today** selects the current day. Use the arrow keys to move by day or week,
+then press Enter to set the date. Select **Cancel** or press Escape to close
+the calendar without applying the selection. Use the × beside a date to clear it.
+
+![Entry editor calendar with a day selected and the Set date button visible](docs/previews/date-picker.png)
+
+Your explicit status, date and rewatch choices take precedence, including
+dates you clear. **Save** queues the changes. **Cancel** in the editor asks
+for confirmation if you made changes. Select **Keep editing** to return to
+the same draft, or **Discard changes** to close the editor and keep the saved entry.
 
 Sync once to cache all existing notes and other personal fields for offline
 editing. Before that first sync, opening an entry fetches its missing fields
@@ -247,7 +275,7 @@ remain queued for **Sync list**, alongside any pending episode change.
 **Delete** requires confirmation and an online connection. It removes the
 entry from AniList and then clears its local data and pending edits.
 
-![Confirmation asking whether to remove Fate/Apocrypha from AniList](docs/previews/delete.png)
+![Confirmation asking whether to remove the selected entry from AniList](docs/previews/delete.png)
 
 ## Personal data and backups
 
@@ -262,10 +290,10 @@ It contains the list, synced cover images, notes, pending edits, account ID,
 sync state and window settings. Treat it as private. AniTrack does not encrypt
 the database. A fresh sync cannot recover unsent edits.
 
-WebKitGTK also maintains browser data and caches under the Linux data and
-cache roots. Development builds may leave directories named
-`anitrack-<hash>` under `~/.local/share` and `~/.cache`. Keep the main
-`anitrack` data directory intact. The synced covers live in SQLite.
+On Linux, older Dioxus builds may leave WebKitGTK browser data and caches
+in directories named `anitrack-<hash>` under `~/.local/share` and `~/.cache`.
+The Slint build continues to use the main `anitrack` data directory and
+cached covers in SQLite.
 
 The Secret Service or Keychain entry (service `anitrack`, account `anilist`)
 holds the token and cached AniList identity. Restoring SQLite alone on a
@@ -284,6 +312,7 @@ either version 3 of the License, or (at your option) any later version
 implied warranties of merchantability and fitness for a particular purpose.
 See [LICENSE](LICENSE) for the full terms.
 
-Third-party components retain their own licenses. For a packaged build,
+Slint’s GPL terms require distributing the combined executable under
+GPL-3.0-only. Third-party components retain their own licenses. For a packaged build,
 download the matching source archive and third-party notices from the same
 [release](https://github.com/4ndrs/anitrack/releases) or Actions run.

@@ -1,0 +1,71 @@
+import { App, Anime } from "types.slint";
+import { CloseButton } from "controls.slint";
+import { Library } from "library.slint";
+import { Panels } from "panels.slint";
+export { App, Anime }
+export { Calendar, CalendarDate } from "date-field.slint";
+
+export component AppWindow inherits Window {
+    title: "AniTrack";
+    no-frame: Platform.os == OperatingSystemType.linux;
+    resize-border-width: 6px;
+    icon: @image-url("../packaging/icons/anitrack.svg");
+    background: #0b1622;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 480px;
+    min-height: 480px;
+    forward-focus: keys;
+    // Restore keyboard shortcuts when the focused dialog control goes away.
+    private property <string> panel: App.panel;
+    changed panel => { if self.panel == "" { keys.focus(); } }
+
+    // Override AppKit's default Quit action, which bypasses the draft guard.
+    in property <bool> offscreen;
+    if Platform.os == OperatingSystemType.macos && !offscreen: MenuBar {
+        Menu {
+            title: "Window";
+            MenuItem { title: "Close Window"; activated => { root.close(); } }
+            MenuItem { role: quit; title: "Quit AniTrack"; activated => { root.close(); } }
+        }
+    }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "w" || event.text == "q")) {
+                root.close();
+                return accept;
+            }
+            if (event.modifiers.control && event.text == "f" && App.panel == "") {
+                library.focus-search();
+                return accept;
+            }
+            if (App.panel == "" && (event.text == Key.PageDown || event.text == Key.PageUp)) {
+                library.turn-page(event.text == Key.PageDown ? -1 : 1);
+                return accept;
+            }
+            if (event.text == Key.Escape) {
+                if (App.confirm != "") {
+                    App.answer(false);
+                } else if (App.panel != "") {
+                    App.close();
+                } else {
+                    App.query = "";
+                }
+                return accept;
+            }
+            return reject;
+        }
+        library := Library {}
+        Panels {}
+        // Keep the window close button reachable beside the editor on wide screens.
+        if App.panel == "" || (App.panel == "editor" && root.width >= 880px): CloseButton {
+            drawer: true;
+            label: "Close window";
+            x: root.width - self.width - (root.width <= 600px ? 8px : root.width <= 700px ? 20px : 16px);
+            y: 20px;
+            enabled: App.confirm == "";
+            clicked => { root.close(); }
+        }
+    }
+}

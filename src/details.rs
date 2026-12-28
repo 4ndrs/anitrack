@@ -1,10 +1,6 @@
-use crate::{
-    catalog,
-    storage::{self, Entry},
-};
-use dioxus::prelude::*;
+use crate::{Anime, catalog, covers, storage::Entry};
 use serde_json::Value;
-use std::rc::Rc;
+use slint::Color;
 
 fn native_title<'a>(media: &'a Value, heading: &str) -> Option<&'a str> {
     media["title"]["native"]
@@ -13,106 +9,60 @@ fn native_title<'a>(media: &'a Value, heading: &str) -> Option<&'a str> {
         .filter(|title| !title.is_empty() && *title != heading.trim())
 }
 
-#[component]
-pub fn DetailsLayer(mut viewing: Signal<Option<Rc<Entry>>>) -> Element {
-    // Keep opening and closing the pane independent of the list render.
-    rsx! {
-        if let Some(entry) = viewing() {
-            DetailsPane { entry, close: move |_| viewing.set(None) }
-        }
-    }
+pub fn accent(media: &Value) -> Color {
+    let Some(color) = media["coverImage"]["color"]
+        .as_str()
+        .and_then(|s| s.strip_prefix('#'))
+        .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .and_then(|s| u32::from_str_radix(s, 16).ok())
+    else {
+        return Color::from_rgb_u8(0x3d, 0xb4, 0xf2);
+    };
+
+    // Use 76% lightness for readability. Scale the
+    // distance of each RGB channel from the midpoint to preserve saturation.
+    let rgb = Color::from_argb_encoded(0xff00_0000 | color).to_argb_f32();
+    let min = rgb.red.min(rgb.green).min(rgb.blue);
+    let max = rgb.red.max(rgb.green).max(rgb.blue);
+    let lightness = (min + max) / 2.;
+    let scale = 0.24 / lightness.min(1. - lightness).max(f32::EPSILON);
+    let channel = |x: f32| 0.76 + (x - lightness) * scale;
+    Color::from_rgb_f32(channel(rgb.red), channel(rgb.green), channel(rgb.blue))
 }
 
-#[component]
-fn DetailsPane(entry: Rc<Entry>, close: Callback<()>) -> Element {
-    let mut closing = use_signal(|| false);
-    let id = entry.id;
-    let personal: Value = use_hook(move || {
-        storage::editor_data(id)
-            .ok()
-            .flatten()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    });
-    let notes = personal["notes"].as_str().unwrap_or_default().trim();
-    let score = personal["scoreRaw"]
-        .as_f64()
-        .filter(|n| *n > 0.)
-        .map(|n| format!("{}/10", n / 10.))
-        .unwrap_or_else(|| "—".into());
+pub fn anime(entry: &Entry, cache: &covers::Covers, pending: bool) -> Anime {
     let media: Value = serde_json::from_str(&entry.details).unwrap_or_default();
-    let genres = media["genres"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str);
-    let season = media["season"].as_str().unwrap_or_default().to_lowercase();
-    let hit = catalog::Hit::new(media.clone());
-    let status = catalog::label(&entry.status);
-    let total = entry
-        .episodes
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| "?".into());
+    let native = native_title(&media, &entry.title)
+        .unwrap_or_default()
+        .into();
+    let mut anime = catalog::Hit::new(media)
+        .map(|hit| hit.anime(&Default::default()))
+        .unwrap_or_default();
+    anime.id = entry.id;
+    anime.title = entry.title.as_str().into();
+    anime.native_title = native;
+    anime.status = catalog::label(&entry.status).into();
+    anime.progress = entry.progress;
+    anime.total = entry.episodes.unwrap_or_default().max(0);
+    anime.listed = true;
+    anime.local = true;
+    anime.pending = pending;
+    anime.cover = cache.get(entry.id, entry.cover_data.as_deref());
+    anime
+}
 
-    rsx! {
-        dialog {
-            id: "details", class: "details", class: if closing() { "leaving" },
-            aria_labelledby: "details-title",
-            onmounted: |_| { document::eval("document.getElementById('details')?.showModal()"); },
-            oncancel: move |event| { event.prevent_default(); closing.set(true); },
-            onclick: move |_| closing.set(true),
-            div { class: "details-pane", style: crate::accent_style(&media),
-                onclick: |event| event.stop_propagation(),
-                onanimationend: move |_| {
-                    if closing() {
-                        document::eval("document.getElementById('details')?.close()");
-                        close.call(());
-                    }
-                },
-                div { class: "details-bar",
-                    span { class: "eyebrow", "ANIME DETAILS" }
-                    button { class: "window-close", aria_label: "Close anime details", onclick: move |_| closing.set(true), "×" }
-                }
-                div { class: "details-scroll", tabindex: "0",
-                    div { class: "details-intro",
-                        if let Some(src) = entry.cover_url.as_deref() {
-                            img { src: "{src}", alt: "" }
-                        }
-                        div {
-                            h2 { id: "details-title", "{entry.title}" }
-                            if let Some(title) = native_title(&media, &entry.title) {
-                                p { "{title}" }
-                            }
-                            if let Some(info) = &hit {
-                                p { class: "details-meta", "{season} {info.meta}" }
-                            }
-                        }
-                    }
-                    div { class: "details-stats",
-                        div { "My list" strong { "{status}" } }
-                        div { "Episodes" strong { "{entry.progress} / {total}" } }
-                        div { "My score" strong { "{score}" } }
-                    }
-                    div { class: "genres", for genre in genres { span { "{genre}" } } }
-                    if let Some(info) = &hit {
-                        dl {
-                            if !info.score.is_empty() { dt { "Average score" } dd { class: "score", "{info.score}" } }
-                            if !info.status.is_empty() { dt { "Release status" } dd { "{info.status}" } }
-                            if !info.studio.is_empty() { dt { "Studio" } dd { "{info.studio}" } }
-                        }
-                        if !info.description.is_empty() {
-                            h3 { "Synopsis" }
-                            p { class: "details-text", "{info.description}" }
-                        }
-                    }
-                    if !notes.is_empty() {
-                        h3 { "My notes" }
-                        p { class: "details-text", "{notes}" }
-                    }
-                }
-            }
-        }
-    }
+#[test]
+fn only_hex_cover_colors_become_readable_accents() {
+    let accent_for = |s: &str| accent(&serde_json::json!({"coverImage":{"color":s}}));
+    let fallback = Color::from_rgb_u8(0x3d, 0xb4, 0xf2);
+    assert_ne!(accent_for("#Af027b"), fallback);
+    assert_eq!(accent(&serde_json::json!({})), fallback);
+    assert_eq!(
+        accent(&serde_json::json!({"coverImage":{"color":null}})),
+        fallback
+    );
+    assert_eq!(accent_for("#fff;x:y"), fallback);
+    assert_eq!(accent_for("#000020"), Color::from_rgb_f32(0.52, 0.52, 1.));
 }
 
 #[test]

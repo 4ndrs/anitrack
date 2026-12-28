@@ -18,9 +18,13 @@ Close the development app first. Both versions use the same
 
 ### Linux
 
-The AppImage bundles libxdo and uses the system GTK 3 and WebKitGTK 4.1
-so the web engine matches its helper processes. It also needs SQLite,
-OpenSSL 3, D-Bus and a running Secret Service provider for login.
+The published 0.3.0 AppImage bundles libxdo and uses system GTK 3, WebKitGTK
+4.1, SQLite, OpenSSL 3 and D-Bus.
+
+AppImages built from the current Slint source need SQLite, D-Bus, Fontconfig
+and the native Wayland or X11 libraries, including xkbcommon. Slint uses
+winit and the FemtoVG wgpu renderer with a software fallback. Vulkan is
+optional. Both builds need a running Secret Service provider for login.
 Use a recent distribution with a compatible glibc. CI builds on Ubuntu 24.04.
 
 Follow the [AppImage install and update steps](../README.md#appimage-on-x86_64)
@@ -38,13 +42,14 @@ in System Settings → Privacy & Security.
 
 ## Package locally
 
-Install Python 3.9+, stable Rust and the Dioxus CLI (CI uses 0.7.12). Run commands from
-the repository root. Builds embed the checked-in CSS. After styling changes,
-run `npm ci && npm run css` and include the generated CSS in your commit.
+To package the current Slint source, install Python 3.9+ and Rust 1.96+.
+Run commands from the repository root. Cargo compiles the Slint components
+and embeds the application assets.
 
-- Linux x86_64 needs development packages for the libraries above, xdotool,
-  curl, patchelf and desktop-file-utils. See `scripts/linux-build-deps.sh`
-  for Ubuntu 24.04. Run `scripts/package-linux.sh`.
+- Linux x86_64 needs development packages for the Slint build's native libraries,
+  curl and desktop-file-utils. Run `scripts/package-linux.sh`. The Ubuntu 24.04
+  dependency script also installs tools for the packaging smoke test.
+  See [the build dependencies script](../scripts/linux-build-deps.sh).
 - On a Mac with Xcode command line tools, run `scripts/package-macos.sh`
   for the host architecture.
 
@@ -57,7 +62,7 @@ pinned SHA-256 values before rebuilding.
 
 The [4ndrs Gentoo overlay](https://github.com/4ndrs/gentoo-overlay)
 provides versioned ebuilds and a live ebuild that follows the default branch.
-The builds use the committed CSS and Cargo lockfile. See the
+The builds use the Cargo lockfile. See the
 [Gentoo overlay instructions](../README.md#gentoo-overlay) for installation and
 updates.
 
@@ -112,8 +117,9 @@ GitHub's automatic source snapshots omit the vendored dependencies.
 
 Extract the tarball and run `cargo build --frozen --release` in its root
 with Rust and the native development libraries installed. The archive
-includes Cargo sources, the lockfile, a local Cargo source configuration,
-CSS and packaging scripts. Recreating the installers also requires the
+for the current Slint source includes Rust and Slint sources, assets,
+the lockfile, a local Cargo source configuration and packaging scripts.
+The published 0.3.0 archive includes the generated CSS. Recreating the installers also requires the
 platform tools described above. Packaging tools may need network access.
 
 To produce the archive locally, run `scripts/package-source.sh` from a
@@ -124,7 +130,8 @@ revision together when redistributing them.
 CI runs cargo-deny against the entire dependency graph. Run
 `cargo deny --locked check licenses` locally. Review new exceptions and
 any changes to native libraries or embedded assets before publishing.
-`python3 scripts/notices.py` collects Cargo metadata and top-level notice
-files plus Tailwind, libxdo and AppImage runtime notices. Some crates only
-supply metadata or inline notices. Review those sources and any nested
+`python3 scripts/notices.py` collects Cargo metadata, top-level notice
+files, bundled font licenses and AppImage tool notices. Packaged Slint
+executables are distributed under GPL-3.0-only. The AniTrack source uses
+GPL-3.0-or-later. Some crates only supply metadata or inline notices. Review those sources and any nested
 third-party code separately.

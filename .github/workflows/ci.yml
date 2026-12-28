@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+
 jobs:
   checks:
     # Packaging reuses these checks on tag pushes and manual dispatch.
@@ -22,19 +27,16 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/linux-build-deps.sh
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Check generated stylesheet
-        run: |
-          npm ci
-          npm run css
-          git diff --exit-code -- assets/main.css
       - run: scripts/check-licenses-ci.sh
+      - run: python3 scripts/notices.py
       - run: cargo fmt --check
       - run: cargo check --locked
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
+      - name: Check the offline demo in a private X display
+        run: |
+          cargo build --locked --features demo
+          xvfb-run -a scripts/smoke-linux.sh target/debug/anitrack
 
   macos:
     if: >-
@@ -49,3 +51,4 @@ jobs:
           persist-credentials: false
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
+      - run: cargo check --locked --features demo

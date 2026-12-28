@@ -30,7 +30,6 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$version"
       - if: runner.os == 'Linux'
         run: scripts/linux-build-deps.sh
-      - run: scripts/install-dx-ci.sh
       - name: Build AppImage and check startup
         if: runner.os == 'Linux'
         run: |

@@ -25,9 +25,9 @@ fetch runtime https://github.com/AppImage/type2-runtime/releases/download/contin
     617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46
 chmod +x "$tools/appimagetool"
 
-dx build --desktop --release --locked
+cargo build --locked --release --target-dir target
 python3 scripts/notices.py
-bin=target/dx/anitrack/release/linux/app/anitrack
+bin=target/release/anitrack
 app="$stage/AniTrack.AppDir"
 install -Dm755 "$bin" "$app/usr/bin/anitrack"
 install -Dm644 packaging/linux/anitrack.desktop "$app/anitrack.desktop"
@@ -36,14 +36,7 @@ ln -s usr/bin/anitrack "$app/AppRun"
 ln -s anitrack.png "$app/.DirIcon"
 desktop-file-validate "$app/anitrack.desktop"
 
-# Use system WebKitGTK with its matching WebKitWebProcess and network helpers.
-# libxdo's SONAME varies across distributions, so carry the build host's copy.
-xdo=$(ldd "$bin" | awk '/libxdo\.so/ {print $3}')
-[[ -f $xdo ]] || { echo "Could not locate libxdo" >&2; exit 1; }
-install -Dm644 "$xdo" "$app/usr/lib/$(basename "$xdo")"
-install -Dm644 packaging/linux/libxdo-COPYRIGHT "$app/usr/share/doc/libxdo/copyright"
 install -Dm644 -t "$app/usr/share/doc/anitrack" LICENSE target/packages/THIRD-PARTY-NOTICES.txt
-patchelf --set-rpath '$ORIGIN/../lib' "$app/usr/bin/anitrack"
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$tools/appimagetool" --runtime-file "$tools/runtime" "$app" "$stage/image"
 install -m755 "$stage/image" "$out"
 echo "$out"

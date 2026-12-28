@@ -1,0 +1,196 @@
+import { App } from "types.slint";
+import { Action, Eyebrow, Press, Field, NumericField, Page } from "controls.slint";
+
+component Copy inherits Text {
+    width: 100%;
+    wrap: word-wrap;
+    color: #b5c5d5;
+    font-size: 15px;
+    line-height-factor: 1.3;
+}
+
+component Profile inherits Rectangle {
+    in property <bool> active;
+    height: 282px;
+    init => { if root.active { switch-account.focus(); } }
+    Rectangle {
+        y: 0px;
+        height: 100px;
+        background: #192a3d;
+        border-radius: 6px;
+        if App.avatar.width > 0: Image {
+            x: 18px;
+            width: 60px;
+            height: 60px;
+            source: App.avatar;
+            image-fit: cover;
+        }
+        Eyebrow { x: name.x; y: 25px; text: "ANILIST"; }
+        name := Text {
+            x: App.avatar.width > 0 ? 94px : 20px;
+            y: 46px;
+            width: parent.width - self.x - 20px;
+            color: #e3edf6;
+            font-size: 20px;
+            font-weight: 700;
+            overflow: elide;
+            text: App.account-name == "" ? "AniList account connected" : App.account-name;
+        }
+    }
+    switch-account := Action {
+        y: 114px;
+        width: parent.width;
+        label: "Connect another account";
+        enabled: root.active;
+        clicked => { App.switching = true; }
+    }
+    Eyebrow { x: 0px; y: 204px; text: "SYNC OPTIONS"; }
+    Press {
+        y: 232px;
+        height: 46px;
+        label: "Refresh all anime details on next sync";
+        enabled: root.active;
+        accessible-role: checkbox;
+        accessible-checked: App.full;
+        clicked => { App.full = !App.full; }
+        Rectangle {
+            x: 0px;
+            width: 21px;
+            height: 21px;
+            border-radius: 5px;
+            border-width: 1.5px;
+            border-color: App.full || parent.hovered ? #3db4f2 : #829bb2;
+            background: App.full ? #3db4f2 : transparent;
+            if App.full: Path {
+                width: 13px;
+                height: 10px;
+                commands: "M1 5L5 9L12 1";
+                stroke: #0b1622;
+                stroke-width: 2.5px;
+            }
+        }
+        Text {
+            x: 34px;
+            text: parent.label;
+            color: #d9e6f4;
+            font-size: 15px;
+        }
+    }
+}
+
+component Connect inherits Rectangle {
+    in property <bool> active;
+    private property <bool> online: root.active && !App.demo;
+    height: privacy.y + privacy.height;
+    init => { if root.active { id.focus(); } }
+    Text {
+        x: 0px;
+        y: 0px;
+        color: #e3edf6;
+        font-size: 23px;
+        font-weight: 700;
+        text: App.switching ? "Connect another account" : "Connect AniList";
+    }
+    intro := Copy {
+        y: 46px;
+        text: (App.switching ? "Your current account stays connected until AniList verifies the new token.\n\n" : "")
+            + "Create an AniList API application with the PIN redirect URL below, then enter its numeric client ID.";
+    }
+    Action {
+        y: intro.y + intro.height + 16px;
+        width: parent.width;
+        label: "Open AniList developer settings ↗";
+        enabled: root.online;
+        clicked => { App.developer-settings(); }
+    }
+    TextInput {
+        y: intro.y + intro.height + 71px;
+        width: parent.width;
+        color: #7acfff;
+        font-size: 14px;
+        read-only: true;
+        single-line: true;
+        horizontal-alignment: center;
+        accessible-label: "PIN redirect URL";
+        text: "https://anilist.co/api/v2/oauth/pin";
+        enabled: root.active;
+    }
+    id := NumericField {
+        x: 0px;
+        y: intro.y + intro.height + 128px;
+        width: authorize.x - 10px;
+        label: "AniList client ID";
+        placeholder: self.label;
+        number <=> App.client-id;
+        enabled: root.active;
+        accepted => { if authorize.enabled { App.authorize(); } }
+    }
+    authorize := Action {
+        x: parent.width - self.width;
+        y: id.y;
+        size: 14px;
+        label: "Authorize in browser ↗";
+        enabled: root.online;
+        clicked => { App.authorize(); }
+    }
+    Field {
+        x: 0px;
+        y: connect.y;
+        width: connect.x - 10px;
+        label: "AniList access token";
+        placeholder: "Paste the AniList access token";
+        password: true;
+        value <=> App.token;
+        enabled: root.active;
+        accepted => { if connect.enabled { App.connect-account(); } }
+    }
+    connect := Action {
+        x: parent.width - self.width;
+        y: id.y + 57px;
+        label: App.busy ? "Verifying…" : "Connect";
+        enabled: root.online && App.token != "";
+        primary: true;
+        clicked => { App.connect-account(); }
+    }
+    if App.switching: Action {
+        x: parent.width - self.width;
+        y: connect.y + 57px;
+        label: "Cancel";
+        enabled: root.active;
+        clicked => {
+            App.token = "";
+            App.client-id = "";
+            App.error = "";
+            App.switching = false;
+        }
+    }
+    privacy := Copy {
+        y: connect.y + (App.switching ? 126px : 69px);
+        font-size: 14px;
+        color: #91a8bd;
+        text: "Your token is stored in your system credential store. It is never stored in the database.";
+    }
+}
+
+export component Account inherits Rectangle {
+    private property <bool> active: App.panel == "account" && !App.busy && !App.sending;
+    Page {
+        y: 0px;
+        height: parent.height - 54px;
+        extent: body.height + 56px;
+        body := VerticalLayout {
+            y: 28px;
+            width: parent.width - 56px;
+            height: self.preferred-height;
+            spacing: 22px;
+            if App.connected && !App.switching: Profile { active: root.active; }
+            if !App.connected || App.switching: Connect { active: root.active; }
+            if App.error != "" || App.message != "": Copy {
+                color: App.error != "" ? #ff879b : #91a8bd;
+                text: App.error != "" ? App.error : App.message;
+                font-size: 14px;
+            }
+        }
+    }
+    Text { x: 28px; y: parent.height - 35px; font-size: 13px; color: #91a8bd; text: App.version; }
+}

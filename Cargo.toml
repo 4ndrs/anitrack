@@ -2,10 +2,13 @@
 name = "anitrack"
 version = "0.3.0"
 edition = "2024"
+rust-version = "1.96"
 license = "GPL-3.0-or-later"
 
+[features]
+demo = []
+
 [dependencies]
-dioxus = { version = "0.7", features = ["desktop"] }
 diesel = { version = "2.2", features = ["sqlite"] }
 diesel_migrations = "2.2"
 directories = "6"
@@ -17,6 +20,16 @@ base64 = "0.22"
 futures-util = "0.3"
 keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
 webbrowser = "1"
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std", "backend-winit", "unstable-winit-030",
+    "renderer-femtovg-wgpu", "renderer-software", "software-renderer-path",
+    "compat-1-18",
+] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-tao = "0.34"
+[dev-dependencies]
+tempfile = "3"
+
+[build-dependencies]
+slint-build = "=1.19.1"

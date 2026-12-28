@@ -319,6 +319,9 @@ pub async fn editor_data(user: i64, id: i32) -> AppResult<Value> {
 }
 
 pub async fn delete_entry(user: i64, id: i32) -> AppResult<()> {
+    if storage::library_owner() != Some(user) {
+        return Err("Sync the correct account first".into());
+    }
     let query = "mutation ($id: Int!) { DeleteMediaListEntry(id: $id) { deleted } }";
     let result = account_request(
         user,
@@ -550,8 +553,8 @@ async fn fetch_covers(client: &Client, entries: &mut [Entry]) -> usize {
         .await
 }
 
-async fn download_cover(client: &Client, url: &str) -> Option<String> {
-    let response = client
+pub async fn download_cover(client: &Client, url: &str) -> Option<String> {
+    let mut response = client
         .get(url)
         .timeout(Duration::from_secs(30))
         .send()
@@ -568,7 +571,14 @@ async fn download_cover(client: &Client, url: &str) -> Option<String> {
     if !mime.starts_with("image/") {
         return None;
     }
-    let bytes = response.bytes().await.ok()?;
+    // Keep in sync with the raster decoder's encoded size limit.
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 6 * 1024 * 1024 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 

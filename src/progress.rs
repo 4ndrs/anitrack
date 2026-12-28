@@ -102,12 +102,27 @@ pub fn date_input(s: &str) -> AppResult<Value> {
     if s.is_empty() {
         return Ok(json!({"year":null,"month":null,"day":null}));
     }
-    let parts = s
-        .split('-')
-        .map(str::parse::<i32>)
-        .collect::<Result<Vec<_>, _>>()?;
-    let [year, month, day] = parts[..] else {
-        return Err("Use a complete date".into());
-    };
+    // Keep the ISO date contract at the point where drafts become AniList fields.
+    use chrono::{Datelike, NaiveDate};
+    let date = s
+        .parse::<NaiveDate>()
+        .ok()
+        .filter(|d| d.year() > 0 && d.to_string() == s && s.len() == 10)
+        .ok_or("Use a valid date in YYYY-MM-DD format")?;
+    let (year, month, day) = (date.year(), date.month(), date.day());
     Ok(json!({"year":year,"month":month,"day":day}))
+}
+
+#[test]
+fn iso_dates_require_a_real_calendar_day() {
+    for bad in [
+        "0000-01-01",
+        "2025-02-29",
+        "2024-2-29",
+        "2024-04-31",
+        "2024-05",
+    ] {
+        assert!(date_input(bad).is_err());
+    }
+    assert_eq!(date_input("2024-02-29").unwrap()["day"], 29);
 }
