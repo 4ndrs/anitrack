@@ -18,7 +18,7 @@ Close the development app first. Both versions use the same
 
 ### Linux
 
-The 0.4.0 AppImage needs SQLite, D-Bus, Fontconfig and the native Wayland
+The 0.5.0 AppImage needs SQLite, D-Bus, Fontconfig and the native Wayland
 or X11 libraries, including xkbcommon. Slint uses winit and the FemtoVG wgpu
 renderer with a software fallback. Vulkan is optional. Login needs a running
 Secret Service provider. Use a recent distribution with a compatible glibc.
@@ -117,7 +117,7 @@ GitHub's automatic source snapshots omit the vendored dependencies.
 
 Extract the tarball and run `cargo build --frozen --release` in its root
 with Rust 1.96 or later and the native development libraries installed.
-The 0.4.0 archive includes Rust and Slint sources, assets, the lockfile,
+The 0.5.0 archive includes Rust and Slint sources, assets, the lockfile,
 a local Cargo source configuration and packaging scripts. Recreating the
 installers also requires the platform tools described above. Packaging tools may need network access.
 
