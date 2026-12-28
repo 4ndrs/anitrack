@@ -665,8 +665,7 @@ impl Session {
             Backend::Demo { db, .. } => db.save(entry, changes)?,
         };
         if let Some((status, title)) = self.library.apply_local_edit(&edit, status) {
-            app.set_tab(tab_index(&status));
-            app.set_query(title.into());
+            windows.reveal_title(&status, &title);
         }
         if matches!(self.backend, Backend::Live(_)) {
             let edit = Arc::new(edit);
@@ -872,8 +871,7 @@ impl Session {
         if let Some(entry) = self.library.entries.iter().find(|entry| {
             serde_json::from_str::<Value>(&entry.details).is_ok_and(|media| media["id"] == id)
         }) {
-            main.set_tab(tab_index(&entry.status));
-            main.set_query(entry.title.as_str().into());
+            windows.reveal_title(&entry.status, &entry.title);
             self.dismiss(app);
             self.library.refresh(main);
             return true;

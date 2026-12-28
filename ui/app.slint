@@ -20,6 +20,7 @@ export component AppWindow inherits Window {
     min-width: 480px;
     min-height: 480px;
     forward-focus: keys;
+    public function scroll-to-top() { library.scroll-to-top(); }
     // Restore keyboard shortcuts when the focused drawer control goes away.
     private property <string> panel: App.panel;
     changed panel => { if self.panel == "" { keys.focus(); } }
