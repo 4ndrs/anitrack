@@ -180,6 +180,7 @@ component Card inherits Rectangle {
     in property <length> poster-height;
     private property <bool> active: App.panel == "";
     private property <bool> editable: active && App.can-edit && !App.busy;
+    private property <bool> stepping: editable && (App.detached-editor-id == 0 || App.detached-editor-id != entry.id);
     private property <bool> hot: active && (details.hovered || pencil.hovered || minus.hovered
         || plus.hovered || details.focused || pencil.focused || minus.focused || plus.focused);
     height: poster-height + 10px + title.height;
@@ -248,7 +249,8 @@ component Card inherits Rectangle {
             width: 34px;
             label: "Edit " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.editable && !App.sending;
+            enabled: root.editable && !App.sending
+                && (App.detached-editor-id == 0 || App.detached-editor-id == root.entry.id);
             clicked => { App.open("editor", root.entry.id); }
             Path {
                 width: 18px;
@@ -266,7 +268,7 @@ component Card inherits Rectangle {
             y: root.poster-height - 70px;
             label: "Decrease episode progress for " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.editable && root.entry.progress > 0;
+            enabled: root.stepping && root.entry.progress > 0;
             clicked => { App.step(root.entry.id, -1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "−"; }
         }
@@ -275,7 +277,7 @@ component Card inherits Rectangle {
             y: root.poster-height - 70px;
             label: "Increase episode progress for " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.editable && (root.entry.total <= 0 || root.entry.progress < root.entry.total);
+            enabled: root.stepping && (root.entry.total <= 0 || root.entry.progress < root.entry.total);
             clicked => { App.step(root.entry.id, 1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "+"; }
         }
@@ -310,6 +312,7 @@ export component Library inherits Rectangle {
     changed tab => { list.offset = 0px; }
     changed query => { list.offset = 0px; }
 
+    out property <bool> editing-search: search.editing;
     public function turn-page(delta: int) { list.turn-page(delta); }
 
     public function focus-search() {

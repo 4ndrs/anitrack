@@ -87,6 +87,7 @@ export component CloseButton inherits Press {
 
 export component Field inherits Rectangle {
     in-out property <string> value <=> input.text;
+    out property <bool> editing: input.has-focus;
     in property <string> label;
     in property <string> placeholder;
     in property <bool> clearable;

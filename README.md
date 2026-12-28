@@ -141,6 +141,7 @@ Run `cargo run --locked` from the repository root to use your normal profile.
 For a desktop preview with fictional entries and simulated AniList actions,
 run `cargo run --locked --features demo`. Demo mode uses isolated
 fixture data and never accesses your saved credentials or the network.
+This branch's demo lets you [compare three window layouts](docs/window-prototype.md).
 
 ## Check the version
 

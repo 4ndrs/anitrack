@@ -1,0 +1,50 @@
+import { App } from "types.slint";
+import { Catalog } from "catalog.slint";
+import { Editor, Confirmation } from "editor.slint";
+
+export { AppWindow, Anime, Calendar, CalendarDate, WindowLayout } from "app.slint";
+export { App }
+
+// Each instance owns a real desktop window with its own selection and focus.
+export component PanelWindow inherits Window {
+    callback quit();
+    callback show-prompt();
+    in property <bool> prompt;
+    private property <bool> editor: App.panel == "editor";
+    private property <bool> search: App.panel == "catalog";
+    title: prompt ? App.confirm-title : search ? "Find anime" : "Edit · " + App.selected.title;
+    icon: @image-url("../packaging/icons/anitrack.svg");
+    no-frame: Platform.os == OperatingSystemType.linux;
+    resize-border-width: 6px;
+    background: #101b29;
+    out property <length> initial-width: prompt ? 460px : search ? 940px : 760px;
+    out property <length> initial-height: prompt ? 218px : search ? 710px : 650px;
+    preferred-width: initial-width;
+    preferred-height: initial-height;
+    // Matching limits let tiling compositors recognize the small prompt as a dialog.
+    min-width: prompt ? initial-width : 480px;
+    min-height: prompt ? initial-height : 440px;
+    max-width: prompt ? initial-width : 32767px;
+    max-height: prompt ? initial-height : 32767px;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.modifiers.control && event.text == "q" {
+                root.quit();
+                return accept;
+            }
+            if event.text == Key.Escape || (event.modifiers.control && event.text == "w") {
+                App.close();
+                return accept;
+            }
+            return reject;
+        }
+        if root.search: Catalog {}
+        if root.editor: Editor {}
+        if root.editor && App.confirm != "": Rectangle {
+            background: #02081173;
+            TouchArea { clicked => { root.show-prompt(); } }
+        }
+        if root.prompt: Confirmation { standalone: true; }
+    }
+}

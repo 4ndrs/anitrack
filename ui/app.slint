@@ -2,11 +2,25 @@ import { App, Anime } from "types.slint";
 import { CloseButton } from "controls.slint";
 import { Library } from "library.slint";
 import { Panels } from "panels.slint";
-export { App, Anime }
+import { LayoutSwitcher, WindowLayout } from "layout-switcher.slint";
+export { App, Anime, WindowLayout }
 export { Calendar, CalendarDate } from "date-field.slint";
 
 export component AppWindow inherits Window {
     title: "AniTrack";
+    in property <WindowLayout> prototype-layout;
+    private property <bool> trial: App.demo && prototype-layout != WindowLayout.inactive;
+    callback choose-layout(WindowLayout);
+    callback close-front();
+    function cycle(delta: int) {
+        if root.prototype-layout == WindowLayout.windows {
+            root.choose-layout(delta > 0 ? WindowLayout.mixed : WindowLayout.panels);
+        } else if root.prototype-layout == WindowLayout.mixed {
+            root.choose-layout(delta > 0 ? WindowLayout.panels : WindowLayout.windows);
+        } else {
+            root.choose-layout(delta > 0 ? WindowLayout.windows : WindowLayout.mixed);
+        }
+    }
     no-frame: Platform.os == OperatingSystemType.linux;
     resize-border-width: 6px;
     icon: @image-url("../packaging/icons/anitrack.svg");
@@ -25,13 +39,21 @@ export component AppWindow inherits Window {
     if Platform.os == OperatingSystemType.macos && !offscreen: MenuBar {
         Menu {
             title: "Window";
-            MenuItem { title: "Close Window"; activated => { root.close(); } }
+            MenuItem {
+                title: "Close Window";
+                activated => { if root.trial { root.close-front(); } else { root.close(); } }
+            }
             MenuItem { role: quit; title: "Quit AniTrack"; activated => { root.close(); } }
         }
     }
 
     keys := FocusScope {
         key-pressed(event) => {
+            if root.trial && App.panel == "" && !library.editing-search
+                    && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                root.cycle(event.text == Key.LeftArrow ? -1 : 1);
+                return accept;
+            }
             if (event.modifiers.control && (event.text == "w" || event.text == "q")) {
                 root.close();
                 return accept;
@@ -56,7 +78,16 @@ export component AppWindow inherits Window {
             }
             return reject;
         }
-        library := Library {}
+        library := Library {
+            y: 0px;
+            height: parent.height - (root.trial ? 62px : 0px);
+        }
+        if root.trial && App.panel == "": LayoutSwitcher {
+            y: parent.height - self.height - 10px;
+            mode: root.prototype-layout;
+            locked: App.detached-editor-id != 0;
+            cycle(delta) => { root.cycle(delta); }
+        }
         Panels {}
         // Keep the window close button reachable beside the editor on wide screens.
         if App.panel == "" || (App.panel == "editor" && root.width >= 880px): CloseButton {

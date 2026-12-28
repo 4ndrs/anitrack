@@ -15,6 +15,8 @@ mod progress;
 mod storage;
 mod sync;
 mod window;
+#[cfg(feature = "demo")]
+mod window_prototype;
 mod worker;
 
 use controller::Session;
@@ -88,7 +90,10 @@ fn create_with_fixtures(
 ) -> Result<AppWindow, slint::PlatformError> {
     let demo = Session::demo(entries)
         .map_err(|_| slint::PlatformError::Other("Invalid demo library".into()))?;
-    Ok(build(demo)?.0)
+    let (ui, _session) = build(demo)?;
+    #[cfg(all(feature = "demo", not(test)))]
+    window_prototype::attach(&ui, _session);
+    Ok(ui)
 }
 
 fn build(
@@ -96,7 +101,7 @@ fn build(
 ) -> Result<(AppWindow, Rc<RefCell<Session>>), slint::PlatformError> {
     let ui = AppWindow::new()?;
     frame::connect(&ui);
-    calendar::connect(&ui);
+    calendar::connect(ui.global::<Calendar>());
     let app = ui.global::<App>();
     app.set_version(VERSION.into());
     app.on_valid_number(|text, decimal| editor::valid_number(&text, decimal));

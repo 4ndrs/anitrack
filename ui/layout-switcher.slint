@@ -1,0 +1,55 @@
+import { Press } from "controls.slint";
+
+export enum WindowLayout { inactive, windows, mixed, panels }
+
+component Chevron inherits Press {
+    in property <bool> next;
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    label: next ? "Next layout" : "Previous layout";
+    background: self.hovered ? #325875 : #233a51;
+    Path {
+        width: 7px;
+        height: 12px;
+        viewbox-width: 7;
+        viewbox-height: 12;
+        stroke: #c9e8ff;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.next ? "M1 1L6 6L1 11" : "M6 1L1 6L6 11";
+    }
+}
+
+// Demo only. Compare the same list and edits across three window layouts.
+export component LayoutSwitcher inherits Rectangle {
+    in property <WindowLayout> mode;
+    in property <bool> locked;
+    callback cycle(int);
+    width: 340px;
+    height: 46px;
+    border-radius: 23px;
+    border-color: #375570;
+    border-width: 1px;
+    background: #142638;
+    drop-shadow-color: #0005;
+    drop-shadow-blur: 10px;
+    Chevron { x: 6px; clicked => { root.cycle(-1); } }
+    Text {
+        y: 7px;
+        font-size: 14px;
+        font-weight: 700;
+        color: #e6f4ff;
+        text: root.mode == WindowLayout.windows ? "A  ·  Separate windows" : root.mode == WindowLayout.mixed ? "B  ·  Mixed" : "C  ·  In-app panels";
+    }
+    Text {
+        y: 25px;
+        font-size: 11px;
+        color: root.locked ? #ffcf82 : #9bbad4;
+        text: root.locked ? "Close the editor to switch layouts"
+            : root.mode == WindowLayout.windows ? "Separate Find anime, editor and dialogs"
+            : root.mode == WindowLayout.mixed ? "Only Find anime opens separately" : "Current AniTrack layout";
+    }
+    Chevron { x: parent.width - self.width - 6px; next: true; clicked => { root.cycle(1); } }
+}

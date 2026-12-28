@@ -292,16 +292,18 @@ export component Editor inherits Rectangle {
 }
 
 export component Confirmation inherits Rectangle {
-    background: #020811bd;
+    in property <bool> standalone;
+    background: standalone ? #151f2e : #020811bd;
     TouchArea {}
     init => { cancel.focus(); }
     Rectangle {
-        width: min(420px, parent.width * 0.94);
-        height: min(parent.height - 44px, message.extent + 114px);
+        width: root.standalone ? parent.width : min(420px, parent.width * 0.94);
+        height: root.standalone ? parent.height : min(parent.height - 44px, message.extent + 114px);
         background: #151f2e;
-        border-radius: 10px;
-        drop-shadow-color: #0009;
+        border-radius: root.standalone ? 0px : 10px;
+        drop-shadow-color: root.standalone ? transparent : #0009;
         drop-shadow-blur: 60px;
+        if root.standalone: WindowMoveArea { y: 0px; height: 24px; }
         message := Page {
             y: 24px;
             width: parent.width - 48px;

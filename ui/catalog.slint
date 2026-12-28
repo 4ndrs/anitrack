@@ -133,7 +133,7 @@ component Preview inherits Page {
                 x: parent.width - self.width;
                 label: "View in list";
                 size: 14px;
-                enabled: !App.busy;
+                enabled: !App.busy && !App.library-covered;
                 clicked => { App.view(root.entry.id); }
             }
             if !root.entry.listed && !App.can-add: Text {

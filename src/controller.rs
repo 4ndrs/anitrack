@@ -341,7 +341,7 @@ impl Session {
         }
     }
 
-    fn select(&mut self, app: &App, id: i32, personal: bool) -> bool {
+    pub(super) fn select(&mut self, app: &App, id: i32, personal: bool) -> bool {
         let Some(entry) = self.library.entry(id) else {
             return false;
         };
@@ -472,8 +472,15 @@ impl Session {
         if intent == Intent::Delete && (self.editor.is_none() || !app.get_can_add()) {
             return false;
         }
-        let dirty = self.editor.as_ref().is_some_and(|e| e.dirty(app));
-        if let Some(prompt) = editor::confirmation(intent, &app.get_selected().title, dirty) {
+        // Closing a drawer or Find anime must leave the editor's draft alone.
+        let dirty =
+            app.get_panel() == "editor" && self.editor.as_ref().is_some_and(|e| e.dirty(app));
+        if let Some(mut prompt) = editor::confirmation(intent, &app.get_selected().title, dirty) {
+            if app.get_demo() && intent == Intent::Delete {
+                prompt.title = format!("Remove {} from the demo list?", app.get_selected().title);
+                prompt.message =
+                    "This only changes the demo. Restarting restores the sample library.".into();
+            }
             self.closing_window = intent == Intent::Quit;
             prompt.show(
                 app,
@@ -607,7 +614,7 @@ impl Session {
         Ok(())
     }
 
-    fn update_catalog(&mut self, app: &App) {
+    pub(super) fn update_catalog(&mut self, app: &App) {
         let known = if can_edit(self.owner, self.user()) {
             catalog::membership(&self.library.entries)
         } else {
