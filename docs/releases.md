@@ -18,14 +18,14 @@ Close the development app first. Both versions use the same
 
 ### Linux
 
-The published 0.3.0 AppImage bundles libxdo and uses system GTK 3, WebKitGTK
-4.1, SQLite, OpenSSL 3 and D-Bus.
+The 0.4.0 AppImage needs SQLite, D-Bus, Fontconfig and the native Wayland
+or X11 libraries, including xkbcommon. Slint uses winit and the FemtoVG wgpu
+renderer with a software fallback. Vulkan is optional. Login needs a running
+Secret Service provider. Use a recent distribution with a compatible glibc.
+CI builds on Ubuntu 24.04.
 
-AppImages built from the current Slint source need SQLite, D-Bus, Fontconfig
-and the native Wayland or X11 libraries, including xkbcommon. Slint uses
-winit and the FemtoVG wgpu renderer with a software fallback. Vulkan is
-optional. Both builds need a running Secret Service provider for login.
-Use a recent distribution with a compatible glibc. CI builds on Ubuntu 24.04.
+The older 0.3.0 AppImage bundles libxdo and uses system GTK 3, WebKitGTK 4.1,
+SQLite, OpenSSL 3 and D-Bus.
 
 Follow the [AppImage install and update steps](../README.md#appimage-on-x86_64)
 for release downloads. For a manual Actions build, use the extracted AppImage
@@ -116,11 +116,10 @@ the binary, or use the versioned source tarball attached to the release.
 GitHub's automatic source snapshots omit the vendored dependencies.
 
 Extract the tarball and run `cargo build --frozen --release` in its root
-with Rust and the native development libraries installed. The archive
-for the current Slint source includes Rust and Slint sources, assets,
-the lockfile, a local Cargo source configuration and packaging scripts.
-The published 0.3.0 archive includes the generated CSS. Recreating the installers also requires the
-platform tools described above. Packaging tools may need network access.
+with Rust 1.96 or later and the native development libraries installed.
+The 0.4.0 archive includes Rust and Slint sources, assets, the lockfile,
+a local Cargo source configuration and packaging scripts. Recreating the
+installers also requires the platform tools described above. Packaging tools may need network access.
 
 To produce the archive locally, run `scripts/package-source.sh` from a
 clean checkout on Linux. It packages the committed revision and checks
