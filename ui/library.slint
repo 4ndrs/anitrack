@@ -96,6 +96,7 @@ component FindButton inherits Press {
 
 component StatusTab inherits Press {
     in property <int> index;
+    in property <bool> show-placeholder;
     label: App.tabs[index];
     // Reserve room for four digits before the local counts arrive.
     width: counter.x + max(26px, counter.preferred-width);
@@ -120,9 +121,17 @@ component StatusTab inherits Press {
         visible: App.library-ready;
         text: App.counts[root.index];
     }
+    if root.show-placeholder: Rectangle {
+        x: counter.x;
+        width: 18px;
+        height: 9px;
+        border-radius: 3px;
+        background: #253344;
+    }
 }
 
 component Tabs inherits Rectangle {
+    in property <bool> show-placeholders;
     in property <length> gap;
     in property <bool> compact;
     private property <length> left: App.tab == 0 ? watching.x : App.tab == 1 ? completed.x
@@ -149,12 +158,12 @@ component Tabs inherits Rectangle {
         height: 59px;
         content-height: self.height;
         content-width: max(self.width, rewatch.x + rewatch.width);
-        watching := StatusTab { index: 0; x: 0px; }
-        completed := StatusTab { index: 1; x: watching.width + root.gap; }
-        hold := StatusTab { index: 2; x: completed.x + completed.width + root.gap; }
-        dropped := StatusTab { index: 3; x: hold.x + hold.width + root.gap; }
-        planning := StatusTab { index: 4; x: dropped.x + dropped.width + root.gap; }
-        rewatch := StatusTab { index: 5; x: planning.x + planning.width + root.gap; }
+        watching := StatusTab { show-placeholder: root.show-placeholders; index: 0; x: 0px; }
+        completed := StatusTab { show-placeholder: root.show-placeholders; index: 1; x: watching.width + root.gap; }
+        hold := StatusTab { show-placeholder: root.show-placeholders; index: 2; x: completed.x + completed.width + root.gap; }
+        dropped := StatusTab { show-placeholder: root.show-placeholders; index: 3; x: hold.x + hold.width + root.gap; }
+        planning := StatusTab { show-placeholder: root.show-placeholders; index: 4; x: dropped.x + dropped.width + root.gap; }
+        rewatch := StatusTab { show-placeholder: root.show-placeholders; index: 5; x: planning.x + planning.width + root.gap; }
         Rectangle {
             x: root.left;
             y: 56px;
@@ -329,7 +338,8 @@ export component Library inherits Rectangle {
     // Count only the rows that fit in the viewport. Placeholders never scroll.
     private property <bool> loading: App.library-state == LibraryState.loading;
     private property <bool> delayed;
-    private property <int> placeholders: loading && delayed
+    private property <bool> show-placeholders: loading && delayed;
+    private property <int> placeholders: show-placeholders
         ? columns * max(0, ceil((list.height - grid-top) / stride)) : 0;
     Timer {
         interval: 150ms;
@@ -458,6 +468,7 @@ export component Library inherits Rectangle {
         // Keep the tabs in the same scroll surface so wheel and swipe still
         // move the list when the pointer is over the pinned row.
         Tabs {
+            show-placeholders: root.show-placeholders;
             x: root.inset;
             y: max(root.tabs-top, -list.offset);
             width: root.content;

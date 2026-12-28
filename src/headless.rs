@@ -213,6 +213,17 @@ impl OffscreenApp {
             .collect()
     }
 
+    // A horizontal slice through the tab labels catches the solid count bars
+    // without depending on the platform font or each label's exact width.
+    fn tab_placeholders(&self) -> usize {
+        let width = self.size.width as usize;
+        let background = self.pixels[221 * width + 24];
+        self.region(48..width - 48, 221..222)
+            .chunk_by(|a, b| a == b)
+            .filter(|run| run.len() >= 10 && run[0] != background)
+            .count()
+    }
+
     fn assert_library_panel(&self, title: &str, hint: &str) {
         assert_eq!(self.app().get_empty_title(), title);
         assert_eq!(self.app().get_empty_hint(), hint);
@@ -387,15 +398,17 @@ fn startup_placeholders_wait_for_a_slow_read_and_make_way_for_a_real_empty_list(
     let (mut app, _jobs) = OffscreenApp::starting();
     let background = app.pixels[500 * DESKTOP.width as usize + 24];
     app.frame(149);
+    assert_eq!(app.tab_placeholders(), 0);
     assert_eq!(app.pixels[500 * DESKTOP.width as usize + 90], background);
     app.frame(1);
     app.capture("startup-loading");
+    assert_eq!(app.tab_placeholders(), crate::TABS.len());
     let poster = app.pixels[500 * DESKTOP.width as usize + 90];
     assert_ne!(poster, background, "the slow read still has a blank grid");
     assert_eq!(app.pixels[500 * DESKTOP.width as usize + 235], background);
-    let grid = app.region(48..1232, 410..780);
+    let placeholders = app.region(48..1232, 192..780);
     app.frame(500);
-    assert!(grid == app.region(48..1232, 410..780));
+    assert!(placeholders == app.region(48..1232, 192..780));
     app.resize(NARROW);
     app.capture("startup-narrow");
     assert_ne!(app.pixels[470 * NARROW.width as usize + 40], background);
@@ -407,6 +420,8 @@ fn startup_placeholders_wait_for_a_slow_read_and_make_way_for_a_real_empty_list(
         last_sync: None,
     })));
     assert!(app.app().get_empty_hint().is_empty());
+    app.frame(0);
+    assert_eq!(app.tab_placeholders(), 0);
     app.desktop.receive(Event::AccountRestored(None));
     app.settle();
     app.capture("startup-empty");
@@ -425,6 +440,7 @@ fn startup_read_failure_replaces_placeholders_with_a_storage_error() {
     app.desktop.receive(Event::AccountRestored(None));
     app.settle();
     app.capture("startup-failed");
+    assert_eq!(app.tab_placeholders(), 0);
     assert!(!app.app().get_can_edit());
     app.assert_library_panel(
         "Could not read your saved list",
@@ -523,13 +539,14 @@ fn startup_fast_cache_stays_visible_through_account_restore_and_failed_sync() {
     app.frame(20);
     assert!(app.app().get_rows().row_count() > 0);
     app.capture("startup-cached");
-    let grid = app.region(48..1232, 410..780);
+    assert_eq!(app.tab_placeholders(), 0);
+    let library = app.region(48..1232, 192..780);
     app.frame(400);
     assert!(
         tabs == app.region(48..760, 248..251),
         "counts moved the tab underline"
     );
-    assert!(grid == app.region(48..1232, 410..780));
+    assert!(library == app.region(48..1232, 192..780));
     app.desktop
         .receive(Event::AccountRestored(Some(profile.clone())));
     app.settle();
@@ -539,7 +556,7 @@ fn startup_fast_cache_stays_visible_through_account_restore_and_failed_sync() {
     app.app().invoke_sync_list();
     assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
     app.settle();
-    assert!(grid == app.region(48..1232, 410..780));
+    assert!(library == app.region(48..1232, 192..780));
     app.desktop.receive(Event::Synced(
         Err("offline".into()),
         Err("read failed".into()),
@@ -548,7 +565,7 @@ fn startup_fast_cache_stays_visible_through_account_restore_and_failed_sync() {
     app.settle();
     assert!(app.app().get_message().starts_with("Sync failed"));
     assert!(app.app().get_library_ready());
-    assert!(grid == app.region(48..1232, 410..780));
+    assert!(library == app.region(48..1232, 192..780));
 }
 
 #[test]
