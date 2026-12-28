@@ -3,9 +3,8 @@
 A desktop anime list for macOS and Linux. Your last synced list and cover
 images are available offline in SQLite. List edits are sent to AniList.
 
-AniTrack 0.4.0 uses Slint. The screenshots come from a prerelease build
-that displays version 0.3.0. They show real anime titles and cover art with
-fictional user data.
+AniTrack uses Slint. The screenshots show real anime titles and cover art
+with fictional user data. The Account screenshot shows an earlier version.
 
 [Homebrew](#install-and-update-on-macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Source build](#build-a-release-from-source) · [Gentoo](#gentoo-overlay)
 
@@ -137,9 +136,10 @@ desktop session with a running Secret Service provider. Slint uses winit and
 the FemtoVG wgpu renderer, with a software fallback when GPU initialization fails.
 Vulkan is optional.
 
-Run `cargo run --locked` from the repository root to use your normal profile.
+Quit any running copy before launching from the repository root.
+Run `cargo run --locked --release` to use your normal profile with an optimized build.
 For a desktop preview with fictional entries and simulated AniList actions,
-run `cargo run --locked --features demo`. Demo mode uses isolated
+run `cargo run --locked --release --features demo`. Demo mode uses isolated
 fixture data and never accesses your saved credentials or the network.
 
 ## Check the version
@@ -169,21 +169,26 @@ The token is stored in the OS credential store. The SQLite database is stored in
 
 ## Find and add anime
 
-Select **Find anime** beside My list, enter a title, and select **Search** or press Enter. Search
-covers the AniList anime catalog and requires an internet connection. Select
-a result to preview it. The Search field above your own cards still filters
-the current tab offline. Click the × in the field to clear your search.
+The **Search** field above your cards filters the current tab offline.
+Click the × in the field to clear your search.
 
 ![Completed tab filtered by title with a clear button in Search](docs/previews/search.png)
+
+Select **Find anime** beside My list to open a separate window. Enter a
+title and select **Search** or press Enter to search AniList online. Select
+a result to preview it. You can keep browsing your library while the
+preview is open. Reopening Find anime restores your search for this account.
 
 After connecting and syncing your account, choose a status (Planning by
 default) and select **Add to list**. AniTrack waits for AniList to confirm
 the addition, then caches it locally.
 
-![Find anime results with Planning selected and Add to list available](docs/previews/catalog.png)
+![Find anime window with Planning selected and Add to list available](docs/previews/catalog.png)
 
-**View in list** opens the matching tab filtered by title. If the result is already on AniList but missing locally,
-select **Sync list** to import it.
+**View in list** closes Find anime and opens the matching tab filtered by
+title. Close the Account or Anime details panel first if one is open.
+If a title is already on AniList but missing locally, select **Sync list**
+to import it.
 
 ![A completed catalog result with the View in list button](docs/previews/listed.png)
 
@@ -248,13 +253,17 @@ cached, correct the date on AniList. Then select **Sync list** again.
 
 ## Entry editor
 
-Hover over a cover or tab to its pencil button. Open the editor to change
-status, episode progress, score (0–10 in tenths), start and finish dates,
-total rewatches and multiline notes. Type values into the number fields
-or use the small arrows beside each value. Increasing progress follows
+Hover over a cover or tab to its pencil button. Select the pencil to open
+the editor in its own window. You can browse your list, search AniList and
+change progress on other titles while you edit. Save or close the draft
+before editing another title, syncing or switching accounts.
+
+Change status, episode progress, score (0–10 in tenths), start and finish
+dates, total rewatches and multiline notes. Type values into the number
+fields or use the small arrows beside each value. Increasing progress follows
 the same rules as the episode controls.
 
-![Entry editor showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
+![Entry editor window showing status, score, progress, dates, rewatches and sample notes](docs/previews/editor.png)
 
 Open **Start date** or **Finish date**, pick a day, then select **Set date**.
 **Today** selects the current day. Use the arrow keys to move by day or week,
@@ -264,9 +273,9 @@ the calendar without applying the selection. Use the × beside a date to clear i
 ![Entry editor calendar with a day selected and the Set date button visible](docs/previews/date-picker.png)
 
 Your explicit status, date and rewatch choices take precedence, including
-dates you clear. **Save** queues the changes. **Cancel** in the editor asks
-for confirmation if you made changes. Select **Keep editing** to return to
-the same draft, or **Discard changes** to close the editor and keep the saved entry.
+dates you clear. **Save** queues the changes. If you close a changed
+draft or quit AniTrack, a dialog asks what to do. Choose **Keep editing**
+to return to the draft or confirm that you want to discard it.
 
 Sync once to cache all existing notes and other personal fields for offline
 editing. Before that first sync, opening an entry fetches its missing fields

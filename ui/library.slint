@@ -48,7 +48,7 @@ component Header inherits Rectangle {
         x: parent.width - root.inset - 32px - root.gap - self.width;
         label: "Sync list";
         primary: true;
-        enabled: !App.demo && App.connected && !App.busy && !App.sending && App.panel == "";
+        enabled: !App.demo && App.connected && App.editing-id == 0 && !App.busy && !App.sending && App.panel == "";
         clicked => { App.sync-list(); }
     }
 }
@@ -165,14 +165,21 @@ component Tabs inherits Rectangle {
 
 component RoundButton inherits Press {
     in property <color> tint;
+    in property <float> fade;
     height: self.width;
     width: 36px;
     border-radius: self.width / 2;
-    background: self.hovered && self.enabled ? tint.brighter(0.16) : tint;
-    opacity: self.enabled ? 1 : 0.55;
-    drop-shadow-color: #060d2270;
-    drop-shadow-offset-y: 2px;
-    drop-shadow-blur: 8px;
+    // Keep the focus and click targets alive, but skip compositing hidden shadows.
+    Rectangle {
+        visible: root.fade > 0;
+        opacity: root.fade * (root.enabled ? 1 : 0.55);
+        border-radius: root.border-radius;
+        background: root.hovered && root.enabled ? tint.brighter(0.16) : tint;
+        drop-shadow-color: #060d2270;
+        drop-shadow-offset-y: 2px;
+        drop-shadow-blur: 8px;
+        @children
+    }
 }
 
 component Card inherits Rectangle {
@@ -180,8 +187,11 @@ component Card inherits Rectangle {
     in property <length> poster-height;
     private property <bool> active: App.panel == "";
     private property <bool> editable: active && App.can-edit && !App.busy;
+    private property <bool> stepping: editable && App.editing-id != entry.id;
     private property <bool> hot: active && (details.hovered || pencil.hovered || minus.hovered
         || plus.hovered || details.focused || pencil.focused || minus.focused || plus.focused);
+    private property <float> action-opacity: hot ? 1 : 0;
+    animate action-opacity { duration: 120ms; easing: ease; }
     height: poster-height + 10px + title.height;
     Rectangle {
         y: 0px;
@@ -203,8 +213,7 @@ component Card inherits Rectangle {
         Rectangle {
             y: parent.height - 96px;
             height: 98px;
-            opacity: root.hot ? 1 : 0;
-            animate opacity { duration: 120ms; easing: ease; }
+            opacity: root.action-opacity;
             background: @linear-gradient(0deg, #000e, #000b 50%, #0000);
         }
         Rectangle {
@@ -240,15 +249,15 @@ component Card inherits Rectangle {
         clicked => { App.open("details", root.entry.id); }
     }
     Rectangle {
-        opacity: root.hot ? 1 : 0;
-        animate opacity { duration: 120ms; easing: ease; }
         pencil := RoundButton {
+            fade: root.action-opacity;
             x: 10px;
             y: 10px;
             width: 34px;
             label: "Edit " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.editable && !App.sending;
+            enabled: root.editable && !App.sending
+                && (App.editing-id == 0 || App.editing-id == root.entry.id);
             clicked => { App.open("editor", root.entry.id); }
             Path {
                 width: 18px;
@@ -262,20 +271,22 @@ component Card inherits Rectangle {
             }
         }
         minus := RoundButton {
+            fade: root.action-opacity;
             x: parent.width / 2 - 42px;
             y: root.poster-height - 70px;
             label: "Decrease episode progress for " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.editable && root.entry.progress > 0;
+            enabled: root.stepping && root.entry.progress > 0;
             clicked => { App.step(root.entry.id, -1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "−"; }
         }
         plus := RoundButton {
+            fade: root.action-opacity;
             x: parent.width / 2 + 6px;
             y: root.poster-height - 70px;
             label: "Increase episode progress for " + root.entry.title;
             tint: root.entry.accent;
-            enabled: root.editable && (root.entry.total <= 0 || root.entry.progress < root.entry.total);
+            enabled: root.stepping && (root.entry.total <= 0 || root.entry.progress < root.entry.total);
             clicked => { App.step(root.entry.id, 1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "+"; }
         }

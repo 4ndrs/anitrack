@@ -136,8 +136,7 @@ export component Editor inherits Rectangle {
     private property <bool> partial-finish: App.partial-finish && App.draft-finish == "";
     private property <bool> available: !App.loading-fields && !App.fields-unavailable;
     private property <bool> active: App.panel == "editor" && App.confirm == "" && !App.busy;
-    // The confirmation buttons disappear when editing resumes. Keep Esc
-    // routed through a focus target that lives as long as this editor.
+    // Restore Esc handling when a confirmation closes or the form reloads.
     init => { if root.active { editor-page.focus(); } }
     changed active => { if root.active { editor-page.focus(); } }
     changed available => { if root.active { editor-page.focus(); } }
@@ -272,7 +271,7 @@ export component Editor inherits Rectangle {
                 height: 42px;
                 Press {
                     x: 0px; width: 56px; label: "Delete";
-                    enabled: root.active && App.can-add;
+                    enabled: root.active && App.can-add && !App.library-busy;
                     opacity: self.enabled ? 1 : 0.55;
                     clicked => { App.remove(); }
                     Text { x: 0px; text: parent.label; font-size: 15px; color: parent.hovered ? #ff879b : #9fadbd; }
@@ -283,7 +282,7 @@ export component Editor inherits Rectangle {
                     width: 88px;
                     primary: true;
                     label: "Save";
-                    enabled: root.active;
+                    enabled: root.active && !App.library-busy;
                     clicked => { App.save(); }
                 }
             }
@@ -292,51 +291,43 @@ export component Editor inherits Rectangle {
 }
 
 export component Confirmation inherits Rectangle {
-    background: #020811bd;
-    TouchArea {}
+    background: #151f2e;
     init => { cancel.focus(); }
-    Rectangle {
-        width: min(420px, parent.width * 0.94);
-        height: min(parent.height - 44px, message.extent + 114px);
-        background: #151f2e;
-        border-radius: 10px;
-        drop-shadow-color: #0009;
-        drop-shadow-blur: 60px;
-        message := Page {
-            y: 24px;
-            width: parent.width - 48px;
-            height: parent.height - 114px;
-            extent: body.y + body.height;
-            title := Text {
-                y: 0px;
-                width: parent.width;
-                text: App.confirm-title;
-                wrap: word-wrap;
-                font-size: 19px;
-                font-weight: 700;
-                color: #eff7ff;
-            }
-            body := Text {
-                y: title.height + 12px;
-                width: parent.width;
-                text: App.confirm-message;
-                wrap: word-wrap;
-                font-size: 14px;
-                color: #c9d7e3;
-            }
+    WindowMoveArea { y: 0px; height: 24px; }
+    message := Page {
+        y: 24px;
+        width: parent.width - 48px;
+        height: parent.height - 114px;
+        extent: body.y + body.height;
+        title := Text {
+            y: 0px;
+            width: parent.width;
+            text: App.confirm-title;
+            wrap: word-wrap;
+            font-size: 19px;
+            font-weight: 700;
+            color: #eff7ff;
         }
-        cancel := Action {
-            x: confirm.x - 12px - self.width;
-            y: confirm.y;
-            label: App.confirm-cancel;
-            clicked => { App.answer(false); }
+        body := Text {
+            y: title.height + 12px;
+            width: parent.width;
+            text: App.confirm-message;
+            wrap: word-wrap;
+            font-size: 14px;
+            color: #c9d7e3;
         }
-        confirm := Action {
-            x: parent.width - self.width - 24px;
-            y: parent.height - self.height - 24px;
-            label: App.confirm-accept;
-            danger: true;
-            clicked => { App.answer(true); }
-        }
+    }
+    cancel := Action {
+        x: confirm.x - 12px - self.width;
+        y: confirm.y;
+        label: App.confirm-cancel;
+        clicked => { App.answer(false); }
+    }
+    confirm := Action {
+        x: parent.width - self.width - 24px;
+        y: parent.height - self.height - 24px;
+        label: App.confirm-accept;
+        danger: true;
+        clicked => { App.answer(true); }
     }
 }

@@ -32,6 +32,12 @@ impl Snapshot {
     }
 }
 
+pub enum Link {
+    Developer,
+    Authorize(String),
+    Anime(i32),
+}
+
 pub enum Job {
     Connect(String),
     Sync(bool),
@@ -41,7 +47,7 @@ pub enum Job {
     Add(i64, Value, &'static str),
     Delete(i64, i32),
     Avatar(String),
-    Browser(String),
+    Browser(Link),
 }
 
 pub enum Event {
@@ -56,7 +62,7 @@ pub enum Event {
     Added(AppResult<Entry>),
     Deleted(i32, AppResult<()>),
     Avatar(String, String),
-    BrowserFailed,
+    BrowserFailed(Link),
 }
 
 pub fn start() -> AppResult<(UnboundedSender<Job>, UnboundedReceiver<Event>)> {
@@ -135,11 +141,18 @@ async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
                 });
                 continue;
             }
-            Job::Browser(url) => {
+            Job::Browser(link) => {
+                let url = match &link {
+                    Link::Developer => "https://anilist.co/settings/developer".to_owned(),
+                    Link::Authorize(id) => format!(
+                        "https://anilist.co/api/v2/oauth/authorize?client_id={id}&response_type=token"
+                    ),
+                    Link::Anime(id) => format!("https://anilist.co/anime/{id}"),
+                };
                 if webbrowser::open(&url).is_ok() {
                     continue;
                 }
-                Event::BrowserFailed
+                Event::BrowserFailed(link)
             }
         };
         if events.send(event).is_err() {
