@@ -319,6 +319,34 @@ The [privacy policy](https://anitrack.4ndrs.dev/privacy) explains what AniTrack
 stores on your computer and what it sends to AniList. You can also open it
 from **Account** before you connect.
 
+In **Account**, scroll to **On this computer**. Before removing anything,
+sync each account whose edits you want to keep and check the changes on
+AniList. The confirmation counts pending edits across all accounts, even
+when you can only see one library.
+
+![Account panel with Disconnect and Clear local data under On this computer](docs/previews/local-data.png)
+
+**Disconnect** removes the saved login. Your offline library, notes and
+pending edits remain accessible to anyone using your computer account.
+Reconnect to the same AniList account and select **Sync list** to send
+pending edits.
+
+![Disconnect confirmation showing three pending edits across two accounts](docs/previews/disconnect.png)
+
+**Clear local data** removes the cached list, covers, notes and pending
+edits for every account in this computer profile. **Unsent edits are lost.**
+Your saved login and window size stay in place. If you’re still connected,
+select **Sync list** to download your library again.
+
+![Clear local data confirmation warning that unsent edits will be lost](docs/previews/clear-local.png)
+
+On a shared computer, use both actions. You can clear local data even
+after disconnecting. Neither action deletes entries from AniList.
+To revoke the app’s access, open [AniList’s Apps settings](https://anilist.co/settings/apps).
+Revoking access leaves local copies in place.
+
+### Database and backups
+
 Quit AniTrack before copying the database or switching builds. Installed
 and development builds share the same file by default.
 

@@ -150,7 +150,7 @@ component Connect inherits Rectangle {
     connect := Action {
         x: parent.width - self.width;
         y: id.y + 57px;
-        label: App.busy ? "Verifying…" : App.needs-reconnect ? "Reconnect" : "Connect";
+        label: App.busy && !App.managing-data ? "Verifying…" : App.needs-reconnect ? "Reconnect" : "Connect";
         enabled: root.online && App.editing-id == 0 && App.token != "";
         primary: true;
         clicked => { App.connect-account(); }
@@ -177,7 +177,9 @@ component Connect inherits Rectangle {
 
 export component Account inherits Rectangle {
     private property <bool> active: App.panel == "account" && !App.busy && !App.sending;
-    Page {
+    private property <bool> connected: App.connected;
+    changed connected => { page.offset = 0px; }
+    page := Page {
         y: 0px;
         height: footer.y;
         extent: body.height + 56px;
@@ -197,6 +199,32 @@ export component Account inherits Rectangle {
                 color: App.error != "" ? #ff879b : #91a8bd;
                 text: App.error != "" ? App.error : App.message;
                 font-size: 14px;
+            }
+            if !App.switching && !App.demo: VerticalLayout {
+                spacing: 12px;
+                Eyebrow { text: "ON THIS COMPUTER"; }
+                Copy {
+                    font-size: 14px;
+                    text: App.connected
+                        ? "Disconnect to remove the saved login. Clear local data to remove the offline library for all accounts."
+                        : "Clear local data to remove the offline library for all accounts.";
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    if App.connected: Action {
+                        label: "Disconnect";
+                        enabled: root.active && App.editing-id == 0;
+                        changed focused => { if self.focused { page.offset = min(0px, page.height - page.extent); } }
+                        clicked => { App.disconnect(); }
+                    }
+                    Action {
+                        label: "Clear local data";
+                        enabled: root.active && App.editing-id == 0;
+                        changed focused => { if self.focused { page.offset = min(0px, page.height - page.extent); } }
+                        clicked => { App.clear-local(); }
+                    }
+                    Rectangle {}
+                }
             }
         }
     }

@@ -53,6 +53,7 @@ export global App {
     in-out property <bool> library-covered;
     in-out property <bool> library-busy;
     in-out property <bool> busy;
+    in-out property <bool> managing-data;
     in-out property <bool> restoring-account;
     out property <bool> can-view-details: self.library-ready && (!self.busy || self.restoring-account);
     in-out property <bool> sending;
@@ -113,6 +114,8 @@ export global App {
     callback answer(bool);
     callback sync-list();
     callback connect-account();
+    callback disconnect();
+    callback clear-local();
     callback authorize();
     pure callback valid-number(string, bool) -> bool;
     callback developer-settings();

@@ -16,3 +16,35 @@ impl Confirmation {
         app.set_confirm(kind.into());
     }
 }
+
+pub fn local_data(
+    action: crate::worker::LocalAction,
+    data: crate::storage::LocalData,
+) -> Confirmation {
+    use crate::worker::LocalAction;
+    let count = match data.edits {
+        0 => "No pending edits.".into(),
+        1 => "1 pending edit.".into(),
+        n if data.accounts == 1 => format!("{n} pending edits."),
+        n => format!("{n} pending edits across {} accounts.", data.accounts),
+    };
+    let (title, message, accept) = match action {
+        LocalAction::Disconnect => (
+            "Disconnect AniList?",
+            "Remove the saved login from this computer. Your library and pending edits stay on this device. To revoke access, use AniList’s Apps settings.",
+            "Disconnect",
+        ),
+        LocalAction::Clear => (
+            "Clear local data?",
+            "Remove the offline list, covers and notes for all accounts on this computer. Unsent edits will be lost. This keeps your saved login and leaves AniList unchanged.",
+            "Clear local data",
+        ),
+    };
+    Confirmation {
+        title: title.into(),
+        message: format!("{count} {message}"),
+        accept,
+        cancel: "Cancel",
+        destructive: true,
+    }
+}

@@ -1309,6 +1309,116 @@ fn numeric_fields_reject_mixed_paste_and_keep_one_decimal_for_scores() {
 }
 
 #[test]
+fn local_removal_requires_confirmation_and_preserves_the_other_choice() {
+    use crate::{storage::LocalData, worker::LocalAction};
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    let profile = crate::sync::Profile {
+        id: Some(7),
+        name: Some("Evening Post".into()),
+        avatar_url: None,
+    };
+    let data = LocalData {
+        edits: 3,
+        accounts: 2,
+    };
+    app.desktop.receive(Event::LibraryLoaded(Ok(Snapshot {
+        entries: vec![],
+        owner: Some(7),
+        pending: vec![],
+        last_sync: None,
+    })));
+    app.desktop.receive(Event::AccountRestored(Some(profile)));
+    app.settle();
+    app.click(COMPLETED);
+    app.click(ACCOUNT);
+    app.settle();
+    app.capture("local-data");
+    app.resize(PhysicalSize::new(480, 480));
+    app.settle();
+    app.scroll((200., 270.), -600.);
+    app.settle();
+    app.capture("local-narrow");
+    app.resize(DESKTOP);
+    app.settle();
+    app.click((104., 544.));
+    assert!(matches!(
+        jobs.try_recv(),
+        Ok(Job::Inspect(LocalAction::Disconnect))
+    ));
+    app.desktop
+        .receive(Event::Inspected(LocalAction::Disconnect, Ok(data)));
+    let prompt = app.panel(View::Prompt);
+    app.capture_panel(&prompt, "disconnect");
+    assert!(
+        prompt
+            .global::<App>()
+            .get_confirm_message()
+            .contains("3 pending edits")
+    );
+    prompt.key(Key::Escape);
+    assert!(jobs.try_recv().is_err() && app.app().get_connected());
+    assert!(!app.app().get_busy());
+
+    for success in [false, true] {
+        app.app().invoke_clear_local();
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(Job::Inspect(LocalAction::Clear))
+        ));
+        app.desktop
+            .receive(Event::Inspected(LocalAction::Clear, Ok(data)));
+        let prompt = app.panel(View::Prompt);
+        let dialog = prompt.global::<App>();
+        assert!(dialog.get_confirm_message().contains("2 accounts"));
+        app.capture_panel(&prompt, "clear-local");
+        dialog.invoke_answer(true);
+        assert!(
+            matches!(jobs.try_recv(), Ok(Job::ApplyLocal(LocalAction::Clear, seen)) if seen == data)
+        );
+        app.desktop.receive(Event::LocalResult(
+            LocalAction::Clear,
+            if success {
+                Ok(())
+            } else {
+                Err("private failure".into())
+            },
+        ));
+        assert!(app.app().get_connected() && !app.app().get_busy());
+        assert_eq!(app.app().get_can_edit(), !success);
+        assert_eq!(app.app().get_error().is_empty(), success);
+        assert!(!app.app().get_error().contains("private"));
+    }
+
+    app.app().invoke_disconnect();
+    assert!(matches!(
+        jobs.try_recv(),
+        Ok(Job::Inspect(LocalAction::Disconnect))
+    ));
+    app.desktop.receive(Event::Inspected(
+        LocalAction::Disconnect,
+        Ok(Default::default()),
+    ));
+    app.panel(View::Prompt).global::<App>().invoke_answer(true);
+    assert!(matches!(
+        jobs.try_recv(),
+        Ok(Job::ApplyLocal(LocalAction::Disconnect, _))
+    ));
+    app.desktop
+        .receive(Event::LocalResult(LocalAction::Disconnect, Ok(())));
+    assert!(!app.app().get_connected());
+    app.app().invoke_clear_local();
+    assert!(matches!(
+        jobs.try_recv(),
+        Ok(Job::Inspect(LocalAction::Clear))
+    ));
+    app.desktop
+        .receive(Event::Inspected(LocalAction::Clear, Err("private".into())));
+    assert!(!app.app().get_error().is_empty() && !app.app().get_busy());
+    assert!(app.desktop.child(View::Prompt).is_none());
+    assert!(jobs.try_recv().is_err());
+}
+
+#[test]
 fn expired_access_allows_reconnecting_or_canceling() {
     use crate::sync::{Failure, Profile};
     let (mut app, mut jobs) = OffscreenApp::starting();
@@ -1396,7 +1506,8 @@ fn account_privacy_is_available_before_and_after_connecting() {
     app.resize(PhysicalSize::new(480, 480));
     app.key(Key::Tab); // Authorize in browser
     app.key(Key::Tab); // Access token
-    app.key(Key::Tab); // Privacy policy (Connect is disabled)
+    app.key(Key::Tab); // Clear local data (Connect is disabled)
+    app.key(Key::Tab); // Privacy policy
     app.settle();
     app.capture("privacy-narrow");
     app.key(Key::Space);
@@ -1412,9 +1523,15 @@ fn account_privacy_is_available_before_and_after_connecting() {
         })));
     app.settle();
     app.key(Key::Tab); // Refresh all anime details
+    app.key(Key::Tab); // Disconnect
+    app.key(Key::Tab); // Clear local data
+    app.settle();
+    app.capture("local-keyboard");
     app.key(Key::Tab); // Privacy policy
     app.key(Key::Return);
     assert!(matches!(jobs.try_recv(), Ok(Job::Browser(Link::Privacy))));
+    app.scroll((200., 270.), 600.);
+    app.settle();
     app.click(SWITCH_ACCOUNT);
     app.settle();
     assert!(app.app().get_switching());
