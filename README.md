@@ -24,8 +24,8 @@ brew update
 brew upgrade --cask 4ndrs/apps/anitrack
 ```
 
-The app is ad hoc signed. Keep quarantine enabled and stop if macOS blocks
-the launch. You can also [install the DMG](docs/releases.md#macos) or
+Version 0.5.1 is ad hoc signed. Keep quarantine enabled and stop if macOS
+blocks the launch. You can also [install the DMG](docs/releases.md#macos) or
 [build with Homebrew](#homebrew-formula-on-macos).
 
 ### Linux

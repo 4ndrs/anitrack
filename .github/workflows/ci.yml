@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - run: scripts/linux-build-deps.sh
       - run: scripts/check-licenses-ci.sh
+      - run: python3 -B scripts/test_release.py
       - run: python3 scripts/notices.py
       - run: cargo fmt --check
       - run: cargo check --locked

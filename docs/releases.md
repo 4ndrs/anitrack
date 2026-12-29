@@ -2,7 +2,7 @@
 
 ## Try a build
 
-Once the workflows are on the default branch, open **Actions → Package
+Open **Actions → Package
 AniTrack → Run workflow** on GitHub. Choose a branch and download the
 artifact for your computer from the completed run. Unzip it first.
 Manual builds expire after 14 days and do not publish a release.
@@ -34,11 +34,13 @@ out of your PATH so it doesn't shadow `/usr/bin/anitrack`.
 
 ### macOS
 
-Open the DMG and drag AniTrack into Applications. These builds are ad-hoc
-signed without Developer ID or notarization. If macOS blocks a trusted
-download, try opening it once, then follow
-[Apple's Open Anyway instructions](https://support.apple.com/en-us/102445)
-in System Settings → Privacy & Security.
+Download the DMG for your Mac from [Releases](https://github.com/4ndrs/anitrack/releases).
+Choose `arm64` for Apple silicon or `x86_64` for Intel. Quit AniTrack, open
+the DMG and drag AniTrack into Applications. Eject the image before launching.
+
+Version 0.5.1 and the raw Actions builds use ad hoc signatures. Keep quarantine
+enabled. If macOS blocks the app, stop and check the download or
+[build from source](../README.md#build-from-source).
 
 ## Package locally
 
@@ -72,42 +74,98 @@ new install.
 
 ## Publish a version
 
-Run the helper with a stable version number, omitting the leading `v`.
-You need Python 3 and Git configured for tag signing. Start with clean
-Cargo files or an unstaged version bump from a previous run. The helper
-updates the package version, runs `cargo check` to refresh Cargo.lock,
-checks the version against CI’s rule and runs `cargo test --locked`.
-It commits only Cargo.toml and Cargo.lock and signs the local tag.
-Both messages use the format `AniTrack 0.2.0`. Nothing is pushed.
+The tag workflow only builds artifacts. The [local release tool](../scripts/release.py)
+signs and notarizes the two DMGs on a Mac. It preserves the Linux AppImage,
+vendored source, license and notices from the same run.
+
+### Prepare the inputs
+
+1. Merge the reviewed version change in `Cargo.toml` and `Cargo.lock`.
+   Confirm CI passed on the exact commit. Use a clean checkout of that revision.
+2. With release approval, create and push a signed annotated tag matching
+   the Cargo version. Push only the tag. Never move a published tag.
+3. Wait for **Package AniTrack** on that tag to succeed. Copy the numeric
+   run ID from the Actions URL. Manual runs are for testing only.
+   Finish within the 14-day artifact retention period.
+
+Use Python 3.9+, Xcode with `notarytool` and `stapler`, Git with GnuPG,
+and an authenticated GitHub CLI. Set these environment variables locally.
+
+| Variable | Value |
+| --- | --- |
+| `ANITRACK_TAG_SIGNER` | Trusted primary GPG fingerprint (40 hex digits), confirmed independently of the tag |
+| `ANITRACK_IDENTITY` | SHA-1 fingerprint of the Developer ID Application certificate from `security find-identity -v -p codesigning` |
+| `ANITRACK_TEAM_ID` | Expected ten-character Apple team ID |
+| `ANITRACK_NOTARY_PROFILE` | Existing Keychain profile name for `notarytool` |
+
+Keep keys, passwords and signing configuration off GitHub. The signed
+app and DMG will identify the certificate holder. Use the same tag and
+run ID for each step. Replace the example values below.
 
 ```sh
-./scripts/prepare-release.sh 0.2.0
-git show --stat v0.2.0
-git push --no-follow-tags origin main
+tag=v1.2.3
+run=123456789
+python3 -B scripts/release.py verify "$tag" "$run"
+python3 -B scripts/release.py sign "$tag" "$run"
 ```
 
-Run the manual **Package AniTrack** workflow on the pushed release commit.
-Once it passes, publish the tag.
+The tool checks the local signature, remote tag object, commit, version,
+workflow run and artifact digests. It mounts both CI images read-only
+and verifies the app, version and architecture. Signing uses Developer ID,
+hardened runtime for the app and secure timestamps for both signatures.
+
+### Notarize and test
+
+With separate approval to send both DMGs to Apple, run
 
 ```sh
-git push origin refs/tags/v0.2.0
+python3 -B scripts/release.py notarize "$tag" "$run"
 ```
 
-If checks fail, inspect the edits left in place. If tag signing fails, the
-commit remains and the helper prints the command to retry signing.
-Existing local tags stop preparation before any edits. Use a fresh
-version for a published release.
+Following [Apple’s packaging guidance](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution),
+only the outer images go to Apple. The tool staples each accepted ticket,
+validates it and checks Gatekeeper on the image and the enclosed app.
+It then writes the six files and `SHA256SUMS` under
+`target/release-$tag-$run/dist/`. Keep the working directory intact
+until public downloads have been verified. After an interruption check
+Apple’s submission history before retrying. A completed image is rechecked
+and reused. Stop on any mismatch or rejection.
 
-The tag workflow runs CI, verifies the version, and builds all three
-packages. After all succeed, it creates a GitHub Release with generated
-notes, all three binaries, the matching source archive, LICENSE,
-THIRD-PARTY-NOTICES.txt and SHA256SUMS using the workflow token.
+Before publication, record the results privately against the final hashes.
+Use disposable macOS accounts or VMs for each architecture. A separate
+home directory alone does not isolate the login Keychain.
 
-To check a release download, save SHA256SUMS beside it and run
-`sha256sum --check --ignore-missing SHA256SUMS` on Linux. On macOS run
-`shasum -a 256 AniTrack-*.dmg` and compare the matching line in SHA256SUMS.
-Updates are manual.
+1. For a fresh install, download the final image with quarantine intact.
+   Install, eject and launch. Check Gatekeeper, version, an empty library
+   and the Account panel.
+2. In a separate test account, start with the previous ad hoc build.
+   Use only a disposable AniList account, with approval for credential
+   changes. While offline, queue an edit. Quit and back up the test data.
+3. Replace only the app. Launch offline and verify the library and pending
+   edit remain. Check whether Keychain requests access again. Confirm
+   the same account reconnects before any authorized sync. Never reset
+   the Keychain or clear pending edits to make this test pass.
 
+### Verify the draft and publish
+
+With approval to upload, create the draft. The tool downloads every asset
+and compares it with the local files. Review the draft notes and the
+installation results before requesting publication approval.
+
+```sh
+python3 -B scripts/release.py draft "$tag" "$run"
+```
+
+Only after approval, publish the verified draft.
+
+```sh
+python3 -B scripts/release.py publish "$tag" "$run"
+```
+
+Publication rechecks the draft and tag, then verifies every public download.
+If the final check fails, the release may already be visible. Stop packaging
+updates, inspect the release and rerun `verify-public` with the same tag and
+run ID. Only update Homebrew and Gentoo after the downloads match.
 
 ## Source and notices
 
