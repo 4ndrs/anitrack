@@ -38,7 +38,8 @@ export global App {
         : self.empty-title == "" || self.restoring-account ? ""
         : !self.connected ? "Connect your AniList account and sync your list."
         : "Try a different search or status.";
-    out property <bool> can-sync: !self.demo && self.connected && self.editing-id == 0
+    in-out property <bool> needs-reconnect;
+    out property <bool> can-sync: !self.demo && self.connected && !self.needs-reconnect && self.editing-id == 0
         && !self.busy && !self.sending && self.panel == "";
     out property <string> library-notice: self.sending ? "Saving changes…"
         : self.pending > 0 ? "Saved locally · \{self.pending} pending."

@@ -7,6 +7,92 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::{Instant, sleep_until};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Unauthorized,
+    WrongAccount,
+    Timeout,
+    Offline,
+    RateLimited,
+    Unavailable,
+    Rejected,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Unauthorized => "AniList access expired or was revoked.",
+            Self::Timeout => "AniList timed out. Try again later.",
+            Self::Offline => "Couldn’t reach AniList. Check your connection.",
+            Self::RateLimited => "AniList rate limit reached. Try again later.",
+            Self::Unavailable => "AniList is temporarily unavailable. Try again later.",
+            Self::Rejected => "AniList couldn’t complete the request.",
+            Self::WrongAccount => "AniList returned a different account.",
+        })
+    }
+}
+
+impl std::error::Error for Failure {}
+
+impl Failure {
+    pub fn requires_login(self) -> bool {
+        matches!(self, Self::Unauthorized | Self::WrongAccount)
+    }
+
+    pub fn guidance(self) -> String {
+        if self.requires_login() {
+            format!("{self} Reconnect in Account.")
+        } else {
+            self.to_string()
+        }
+    }
+
+    fn transport(error: reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout
+        } else if error.is_connect() || error.is_body() {
+            Self::Offline
+        } else {
+            Self::Unavailable
+        }
+    }
+
+    // AniList can reject a token inside an otherwise successful GraphQL response.
+    // Never pass through provider text, and don't confuse a private resource with a bad login.
+    fn graphql(error: &Value) -> Self {
+        let status = error["status"]
+            .as_u64()
+            .or_else(|| error["extensions"]["status"].as_u64());
+        let code = error["extensions"]["code"].as_str();
+        let message = error["message"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('.');
+        if status == Some(401)
+            || code == Some("UNAUTHENTICATED")
+            || matches!(
+                message.to_ascii_lowercase().as_str(),
+                "invalid token"
+                    | "invalid access token"
+                    | "unauthenticated"
+                    | "token expired"
+                    | "token revoked"
+                    | "access token has expired"
+                    | "access token has been revoked"
+            )
+        {
+            Self::Unauthorized
+        } else if status == Some(429) {
+            Self::RateLimited
+        } else if status.is_some_and(|s| s >= 500) {
+            Self::Unavailable
+        } else {
+            Self::Rejected
+        }
+    }
+}
+
 const API: &str = "https://graphql.anilist.co";
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Account {
@@ -55,6 +141,9 @@ async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
             json!({"query":"query { Viewer { id name avatar { medium } } }"}),
         )
         .await?;
+    if response["data"].get("Viewer").is_some_and(Value::is_null) {
+        return Err(Failure::Unauthorized.into());
+    }
     let owner: Owner = serde_json::from_value(response["data"]["Viewer"].clone())?;
     if owner.id <= 0 || owner.name.trim().is_empty() {
         return Err("AniList returned incomplete account information".into());
@@ -148,7 +237,7 @@ impl Api<'_> {
             if !self.token.is_empty() {
                 request = request.bearer_auth(self.token);
             }
-            let response = request.send().await?;
+            let response = request.send().await.map_err(Failure::transport)?;
             let headers = response.headers();
             let remaining = header(headers, "x-ratelimit-remaining");
             let limit = header(headers, "x-ratelimit-limit");
@@ -167,15 +256,33 @@ impl Api<'_> {
                 let budget = limit.unwrap_or(30).clamp(1, 60);
                 self.next = Instant::now() + Duration::from_millis(60_000u64.div_ceil(budget));
             }
-            if !limited {
-                let value: Value = response.error_for_status()?.json().await?;
-                if value.get("errors").is_some() {
-                    return Err(format!("AniList returned a GraphQL error fetching {label}").into());
+            match status {
+                StatusCode::TOO_MANY_REQUESTS => continue,
+                StatusCode::UNAUTHORIZED => return Err(Failure::Unauthorized.into()),
+                StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => {
+                    return Err(Failure::Timeout.into());
                 }
-                return Ok(value);
+                _ if status.is_server_error() => return Err(Failure::Unavailable.into()),
+                _ => {}
             }
+            let value: Value = response.json().await.map_err(Failure::transport)?;
+            if let Some(errors) = value.get("errors").filter(|e| !e.is_null()) {
+                let failures = errors.as_array().ok_or(Failure::Rejected)?;
+                if let Some(first) = failures.first() {
+                    let failure = failures
+                        .iter()
+                        .map(Failure::graphql)
+                        .find(|f| *f == Failure::Unauthorized)
+                        .unwrap_or_else(|| Failure::graphql(first));
+                    return Err(failure.into());
+                }
+            }
+            if !status.is_success() {
+                return Err(Failure::Rejected.into());
+            }
+            return Ok(value);
         }
-        Err(format!("AniList is still rate limiting {label}. Please try again later.").into())
+        Err(Failure::RateLimited.into())
     }
 }
 
@@ -470,7 +577,10 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
     let key = credentials()?;
     let original = key.get_password()?;
     let account = Account::decode(original.clone());
-    let client = Client::builder().user_agent("anitrack/0.1").build()?;
+    let client = Client::builder()
+        .user_agent("anitrack/0.1")
+        .timeout(Duration::from_secs(30))
+        .build()?;
     let mut api = Api {
         endpoint: API,
         client: &client,
@@ -583,6 +693,7 @@ pub async fn download_cover(client: &Client, url: &str) -> Option<String> {
 }
 
 const INDEX: &str = r#"query ($chunk: Int!, $userId: Int!) {
+    Viewer { id }
     MediaListCollection(userId: $userId, type: ANIME, chunk: $chunk, perChunk: 500, sort: MEDIA_ID) {
         user { id name avatar { medium } }
         hasNextChunk
@@ -646,10 +757,19 @@ async fn fetch_index(api: &mut Api<'_>, user_id: i64) -> AppResult<(HashMap<i32,
                 json!({"query":INDEX.replace("EDIT_FIELDS",EDIT_FIELDS),"variables":{"chunk":chunk,"userId":user_id}}),
             )
             .await?;
+        // The list may be public. Its owner alone cannot identify the token holder.
+        let viewer = response["data"].get("Viewer").ok_or("Missing viewer")?;
+        if viewer.is_null() {
+            return Err(Failure::Unauthorized.into());
+        }
+        let viewer_id = viewer["id"].as_i64().ok_or("Missing viewer ID")?;
+        if viewer_id != user_id {
+            return Err(Failure::WrongAccount.into());
+        }
         let collection: Collection =
             serde_json::from_value(response["data"]["MediaListCollection"].clone())?;
         if collection.user.id != user_id {
-            return Err("Unexpected AniList account".into());
+            return Err(Failure::WrongAccount.into());
         }
         let before = records.len();
         for record in collection.lists.into_iter().flat_map(|group| group.entries) {
@@ -1244,6 +1364,160 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn offline_and_timeout_do_not_reject_saved_access() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_millis(500))
+                    .build()
+                    .unwrap();
+                let mut api = Api {
+                    endpoint: &endpoint,
+                    client: &client,
+                    token: "",
+                    next: Instant::now(),
+                    report: &mut |_| {},
+                };
+                // The socket listens but never responds. Closing it then refuses the next request.
+                let timeout = viewer(&mut api).await.err().unwrap();
+                assert_eq!(timeout.downcast_ref::<Failure>(), Some(&Failure::Timeout));
+                drop(listener);
+                let offline = viewer(&mut api).await.err().unwrap();
+                assert_eq!(offline.downcast_ref::<Failure>(), Some(&Failure::Offline));
+            });
+    }
+
+    #[test]
+    fn only_authorization_failures_ask_for_reconnection() {
+        let cases = [
+            (401, json!({}), "Reconnect"),
+            (
+                200,
+                json!({"errors":[{"message":"Access token has been revoked."}]}),
+                "Reconnect",
+            ),
+            (
+                200,
+                json!({"errors":[{"message":"Access token has expired."}]}),
+                "Reconnect",
+            ),
+            (200, json!({"errors":[{"status":429}]}), "rate limit"),
+            (
+                200,
+                json!({"errors":[{"status":401,"message":"private response"}]}),
+                "Reconnect",
+            ),
+            (
+                200,
+                json!({"errors":[{"message":"Invalid token."}]}),
+                "Reconnect",
+            ),
+            (
+                400,
+                json!({"errors":[{"extensions":{"code":"UNAUTHENTICATED"}}]}),
+                "Reconnect",
+            ),
+            (403, json!({"errors":[{"message":"Forbidden"}]}), "request"),
+            (
+                200,
+                json!({"errors":[{"message":"private response"}]}),
+                "request",
+            ),
+            (408, json!({}), "timed out"),
+            (429, json!({}), "rate limit"),
+            (503, json!({"errors":[{"status":401}]}), "unavailable"),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let count = cases.len();
+        let server = std::thread::spawn(move || {
+            for (status, data, _) in &cases {
+                let (mut socket, _) = listener.accept().unwrap();
+                read_request(&socket);
+                write!(
+                    socket,
+                    "HTTP/1.1 {status} Test\r\nConnection: close\r\n\r\n{data}"
+                )
+                .unwrap();
+            }
+            cases
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let mut messages = vec![];
+                for _ in 0..count {
+                    let mut api = Api {
+                        endpoint: &endpoint,
+                        client: &client,
+                        token: "",
+                        next: Instant::now(),
+                        report: &mut |_| {},
+                    };
+                    messages.push(
+                        api.send("fixture", json!({}), 0)
+                            .await
+                            .unwrap_err()
+                            .downcast::<Failure>()
+                            .unwrap()
+                            .guidance(),
+                    );
+                }
+                for ((status, _, expected), message) in
+                    server.join().unwrap().into_iter().zip(messages)
+                {
+                    assert!(message.contains(expected), "HTTP {status}: {message}");
+                    assert!(!message.contains("private response"));
+                }
+            });
+    }
+
+    #[test]
+    fn public_list_requires_the_authenticated_viewer_before_retrying_edits() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for identity in [Value::Null, json!({"id":8}), json!({"id":7})] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = read_request(&socket);
+                assert_eq!(request["variables"]["userId"], 7);
+                let data = json!({"data":{"Viewer":identity,"MediaListCollection":{
+                    "user":{"id":7,"name":"Example"},"hasNextChunk":false,"lists":[]
+                }}});
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{data}").unwrap();
+                assert!(request["query"].as_str().unwrap().contains("Viewer"));
+            }
+        });
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                for allowed in [false, false, true] {
+                    let mut api = Api {
+                        endpoint: &endpoint,
+                        client: &client,
+                        token: "",
+                        next: Instant::now(),
+                        report: &mut |_| {},
+                    };
+                    assert_eq!(fetch_index(&mut api, 7).await.is_ok(), allowed);
+                }
+            });
+        server.join().unwrap();
+    }
+
+    #[test]
     fn rate_limit_retries_only_the_interrupted_page() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -1272,7 +1546,7 @@ pub(crate) mod tests {
                 };
                 let group =
                     json!({"entries":[{"id":page,"mediaId":page,"progress":2,"status":"CURRENT"}]});
-                let data = json!({"data":{"MediaListCollection":{"user":{"id":1,"name":"Example"},"hasNextChunk":page==1,"lists":[group,group]}}});
+                let data = json!({"data":{"Viewer":{"id":1},"MediaListCollection":{"user":{"id":1,"name":"Example"},"hasNextChunk":page==1,"lists":[group,group]}}});
                 write!(socket,"HTTP/1.1 {status}\r\nConnection: close\r\nRetry-After: 1\r\nX-RateLimit-Limit: 60\r\n\r\n{data}").unwrap();
             }
         });
