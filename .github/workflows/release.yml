@@ -4,6 +4,7 @@ on:
   push:
     tags: ['v*']
 
+# Tags produce build artifacts. Publication requires a separate local step.
 permissions:
   contents: read
 
@@ -59,31 +60,3 @@ jobs:
             target/packages/AniTrack-*.dmg
           if-no-files-found: error
           retention-days: 14
-
-  publish:
-    needs: package
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: AniTrack-*
-          merge-multiple: true
-          path: packages
-      - name: Publish binaries and checksums
-        working-directory: packages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          test -f "AniTrack-${GITHUB_REF_NAME#v}-x86_64.AppImage"
-          test -f "AniTrack-${GITHUB_REF_NAME#v}-arm64.dmg"
-          test -f "AniTrack-${GITHUB_REF_NAME#v}-x86_64.dmg"
-          test -s "AniTrack-${GITHUB_REF_NAME#v}-source.tar.gz"
-          test -s LICENSE
-          test -s THIRD-PARTY-NOTICES.txt
-          sha256sum AniTrack-* LICENSE THIRD-PARTY-NOTICES.txt > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes --title "AniTrack ${GITHUB_REF_NAME#v}" \
-            AniTrack-* LICENSE THIRD-PARTY-NOTICES.txt SHA256SUMS
