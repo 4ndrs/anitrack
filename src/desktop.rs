@@ -4,7 +4,7 @@ use crate::{
     App, AppWindow, Calendar, DesktopApp, PanelWindow, Session, TABS, VERSION, calendar,
     editor::{self, Intent},
     frame, window,
-    worker::{Event, Job, Link},
+    worker::{Event, Job, Link, LocalAction},
 };
 use slint::{CloseRequestResponse, ComponentHandle, SharedString, platform::WindowEvent};
 use std::{cell::RefCell, rc::Rc};
@@ -132,6 +132,15 @@ impl Desktop {
         change!(main, on_sync_list, |s, w| {
             s.sync(&w.main());
         });
+        change!(main, on_disconnect, |s, w| {
+            s.inspect(&w.main(), LocalAction::Disconnect);
+        });
+        change!(main, on_clear_local, |s, w| {
+            s.inspect(&w.main(), LocalAction::Clear);
+        });
+        on!(self.windows.library, on_show_prompt, |this| {
+            this.focus_prompt();
+        });
         change!(main, on_connect_account, |s, w| {
             s.connect(&w.main());
         });
@@ -243,12 +252,22 @@ impl Desktop {
         ui.window().is_visible().then(|| ui.clone_strong())
     }
 
-    pub fn receive(&self, event: Event) {
+    pub fn receive(self: &Rc<Self>, event: Event) {
         if let Event::WindowSize(saved) = event {
             window::remember(&self.windows.library, saved, self.pending_size.clone());
             return;
         }
         self.session.borrow_mut().receive(&self.windows, event);
+        let main = self.windows.main();
+        if main.get_confirm() == "local"
+            && self.prompt.borrow().is_none()
+            && self
+                .show_prompt(&main, self.windows.library.window())
+                .is_err()
+        {
+            self.session.borrow_mut().answer_local(&main, false);
+            main.set_error("Could not open the confirmation. Nothing was removed.".into());
+        }
         self.update();
     }
 
@@ -365,7 +384,11 @@ impl Desktop {
             self.update();
             return true;
         }
-        if !editor.get_confirm().is_empty() && self.show_prompt().is_err() {
+        if !editor.get_confirm().is_empty()
+            && self
+                .show_prompt(&editor, self.windows.editor.window())
+                .is_err()
+        {
             self.session.borrow_mut().answer(&self.windows, false);
             editor.set_error("Could not open the confirmation. Your draft is still here.".into());
         }
@@ -373,14 +396,17 @@ impl Desktop {
         false
     }
 
-    fn show_prompt(self: &Rc<Self>) -> Result<(), slint::PlatformError> {
+    fn show_prompt(
+        self: &Rc<Self>,
+        source: &App,
+        parent: &slint::Window,
+    ) -> Result<(), slint::PlatformError> {
         let prompt = PanelWindow::new()?;
         let dialog = prompt.global::<App>();
-        let editor = self.windows.editor();
-        dialog.set_confirm_title(editor.get_confirm_title());
-        dialog.set_confirm_message(editor.get_confirm_message());
-        dialog.set_confirm_accept(editor.get_confirm_accept());
-        dialog.set_confirm_cancel(editor.get_confirm_cancel());
+        dialog.set_confirm_title(source.get_confirm_title());
+        dialog.set_confirm_message(source.get_confirm_message());
+        dialog.set_confirm_accept(source.get_confirm_accept());
+        dialog.set_confirm_cancel(source.get_confirm_cancel());
         let weak = Rc::downgrade(self);
         dialog.on_answer(move |yes| {
             if let Some(desktop) = weak.upgrade() {
@@ -395,7 +421,7 @@ impl Desktop {
         });
         prompt.set_view(View::Prompt);
         self.bind_close(&prompt);
-        window::place(&prompt, self.windows.editor.window());
+        window::place(&prompt, parent);
         if let Err(error) = prompt.show() {
             let _ = prompt.hide();
             return Err(error);
@@ -409,6 +435,13 @@ impl Desktop {
             return;
         };
         let _ = prompt.hide();
+        let main = self.windows.main();
+        if main.get_confirm() == "local" {
+            self.session.borrow_mut().answer_local(&main, yes);
+            self.update();
+            window::focus(self.windows.library.window());
+            return;
+        }
         let quit = self.session.borrow_mut().answer(&self.windows, yes);
         self.update();
         if quit {

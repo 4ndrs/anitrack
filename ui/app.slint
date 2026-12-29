@@ -20,6 +20,7 @@ export component AppWindow inherits Window {
     min-width: 480px;
     min-height: 480px;
     forward-focus: keys;
+    callback show-prompt();
     public function scroll-to-top() { library.scroll-to-top(); }
     // Restore keyboard shortcuts when the focused drawer control goes away.
     private property <string> panel: App.panel;
@@ -61,6 +62,10 @@ export component AppWindow inherits Window {
         }
         library := Library {}
         Panels {}
+        if App.confirm != "": Rectangle {
+            background: #02081173;
+            TouchArea { clicked => { root.show-prompt(); } }
+        }
         if App.panel == "": CloseButton {
             drawer: true;
             label: "Close window";

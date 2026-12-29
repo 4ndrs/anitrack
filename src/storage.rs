@@ -47,6 +47,47 @@ fn connection() -> AppResult<SqliteConnection> {
         .map_err(|e| e.to_string())?;
     Ok(conn)
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, QueryableByName)]
+pub struct LocalData {
+    #[diesel(sql_type = BigInt)]
+    pub edits: i64,
+    #[diesel(sql_type = BigInt)]
+    pub accounts: i64,
+}
+
+pub fn local_data() -> AppResult<LocalData> {
+    local_data_on(&mut connection()?)
+}
+
+fn local_data_on(conn: &mut SqliteConnection) -> AppResult<LocalData> {
+    // Switching accounts replaces the displayed list, but retains each account's edits.
+    Ok(diesel::sql_query(
+        "SELECT COUNT(*) AS edits, COUNT(DISTINCT user_id) AS accounts FROM pending_progress",
+    )
+    .get_result(conn)?)
+}
+
+pub fn clear_local(expected: LocalData) -> AppResult<()> {
+    clear_local_on(&mut connection()?, expected)
+}
+
+fn clear_local_on(conn: &mut SqliteConnection, expected: LocalData) -> AppResult<()> {
+    use diesel::connection::SimpleConnection;
+    conn.batch_execute("PRAGMA secure_delete = ON")?;
+    conn.immediate_transaction(|conn| {
+        if local_data_on(conn)? != expected {
+            return Err("Pending edits changed after confirmation".into());
+        }
+        conn.batch_execute(
+            "DELETE FROM pending_progress;
+             DELETE FROM editor_data;
+             DELETE FROM entries;
+             DELETE FROM settings WHERE key IN ('library_owner', 'last_sync');",
+        )?;
+        Ok(())
+    })
+}
+
 pub fn load() -> AppResult<Vec<Entry>> {
     Ok(
         diesel::sql_query("SELECT * FROM entries ORDER BY title COLLATE NOCASE")
@@ -582,6 +623,56 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn local_data_warning_counts_pending_edits_across_accounts() {
+        let conn = &mut connection().unwrap();
+        apply_to(conn, 7, &Changes::default()).unwrap();
+        diesel::sql_query(
+            "INSERT INTO pending_progress(user_id,id,progress) VALUES (7,1,1),(8,1,2),(8,2,1)",
+        )
+        .execute(conn)
+        .unwrap();
+        let summary = local_data_on(conn).unwrap();
+        assert_eq!((summary.edits, summary.accounts), (3, 2));
+    }
+
+    #[test]
+    fn clear_local_data_is_atomic_and_survives_reopening() {
+        use diesel::connection::SimpleConnection;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite3");
+        let open = || SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+        let mut db = open();
+        db.run_pending_migrations(MIGRATIONS).unwrap();
+        write_window_size(&mut db, (960, 600)).unwrap();
+        apply_to(&mut db, 7, &Changes::default()).unwrap();
+        db.batch_execute("INSERT INTO entries(id,status,title,progress,cover_data,details)
+            VALUES(1,'CURRENT','Sample',1,'cover','{}');
+            INSERT INTO editor_data VALUES(1,'notes');
+            INSERT INTO pending_progress VALUES(7,1,1,NULL),(8,1,2,NULL);
+            CREATE TRIGGER fail_clear BEFORE DELETE ON settings BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+        let before = local_data_on(&mut db).unwrap();
+        assert!(clear_local_on(&mut db, before).is_err());
+        db.batch_execute("DROP TRIGGER fail_clear").unwrap();
+        assert!(clear_local_on(&mut db, LocalData::default()).is_err());
+        let remaining = |db: &mut SqliteConnection| {
+            diesel::sql_query(
+                "SELECT CAST((SELECT COUNT(*) FROM entries) +
+                (SELECT COUNT(*) FROM editor_data) + (SELECT COUNT(*) FROM pending_progress)
+                + (SELECT COUNT(*) FROM settings WHERE key != 'window_size') AS TEXT) AS value",
+            )
+            .get_result::<Setting>(db)
+            .unwrap()
+            .value
+        };
+        assert_eq!(remaining(&mut db), "6");
+        clear_local_on(&mut db, before).unwrap();
+        drop(db);
+        let mut reopened = open();
+        assert_eq!(remaining(&mut reopened), "0");
+        assert_eq!(read_window_size(&mut reopened), Some((960, 600)));
+    }
+
+    #[test]
     fn catalog_insert_is_scoped_and_preserves_sync_state_and_edits() {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
@@ -1031,8 +1122,6 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        drop(reopened);
-        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

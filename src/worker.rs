@@ -1,7 +1,7 @@
 //! All credential access, AniList requests and library reloads run off Slint's
 //! event thread. One queue serializes account changes, mutations and refreshes.
 use crate::{
-    storage::{self, AppResult, Edit, Entry, ProgressResult},
+    storage::{self, AppResult, Edit, Entry, LocalData, ProgressResult},
     sync::{self, Profile},
 };
 use serde_json::Value;
@@ -39,7 +39,15 @@ pub enum Link {
     Anime(i32),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum LocalAction {
+    Disconnect,
+    Clear,
+}
+
 pub enum Job {
+    Inspect(LocalAction),
+    ApplyLocal(LocalAction, LocalData),
     Connect(String),
     Sync(bool),
     Upload(Weak<Edit>),
@@ -52,6 +60,8 @@ pub enum Job {
 }
 
 pub enum Event {
+    Inspected(LocalAction, AppResult<LocalData>),
+    LocalResult(LocalAction, AppResult<()>),
     WindowSize(Option<(u32, u32)>),
     LibraryLoaded(AppResult<Snapshot>),
     AccountRestored(Option<Profile>),
@@ -121,6 +131,14 @@ async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
             break;
         }
         let event = match job {
+            Job::Inspect(action) => Event::Inspected(action, storage::local_data()),
+            Job::ApplyLocal(action, confirmed) => {
+                let result = match action {
+                    LocalAction::Disconnect => sync::disconnect(),
+                    LocalAction::Clear => storage::clear_local(confirmed),
+                };
+                Event::LocalResult(action, result)
+            }
             Job::Connect(token) => Event::Connected(sync::connect(&token, report).await),
             Job::Sync(full) => {
                 let result = sync::refresh(full, report).await;

@@ -118,6 +118,34 @@ fn credentials() -> AppResult<keyring::Entry> {
     Ok(keyring::Entry::new("anitrack", "anilist")?)
 }
 
+pub fn disconnect() -> AppResult<()> {
+    remove_login(&credentials()?)
+}
+
+fn remove_login(entry: &keyring::Entry) -> AppResult<()> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[test]
+fn disconnect_only_removes_the_local_login_and_can_be_retried() {
+    use keyring::{Entry, Error, mock::MockCredential};
+    let login = Entry::new_with_credential(Box::new(MockCredential::default()));
+    login.set_password("test-only").unwrap();
+    login
+        .get_credential()
+        .downcast_ref::<MockCredential>()
+        .unwrap()
+        .set_error(Error::Invalid("test".into(), "unavailable".into()));
+    assert!(remove_login(&login).is_err());
+    assert!(login.get_password().is_ok());
+    remove_login(&login).unwrap();
+    assert!(matches!(login.get_password(), Err(Error::NoEntry)));
+    remove_login(&login).unwrap();
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Profile {
     pub name: Option<String>,

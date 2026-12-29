@@ -9,7 +9,7 @@ use crate::{
     storage::{self, AppResult, Entry},
     sync::{Failure, Profile},
     tab_index,
-    worker::{Event, Job, Link, Snapshot},
+    worker::{Event, Job, Link, LocalAction, Snapshot},
 };
 use serde_json::{Map, Value};
 use std::{rc::Rc, sync::Arc};
@@ -54,6 +54,7 @@ pub struct Session {
     editor_ticket: u64,
     closing_window: bool,
     connecting: bool,
+    confirmation: Option<(LocalAction, storage::LocalData)>,
 }
 
 impl Session {
@@ -70,6 +71,7 @@ impl Session {
             editor_ticket: 0,
             closing_window: false,
             connecting: false,
+            confirmation: None,
         }
     }
 
@@ -173,20 +175,24 @@ impl Session {
             if previous.is_some() && self.user() == previous {
                 return;
             }
-            self.search_ticket += 1;
-            self.editor_ticket += 1;
-            self.catalog = Catalog::default();
-            let app = windows.find();
-            app.set_error(Default::default());
-            app.set_selected(Default::default());
-            app.set_catalog_query(Default::default());
-            app.set_catalog(Default::default());
-            app.set_catalog_feedback(Default::default());
-            app.set_searching(false);
-            app.set_previewing(false);
-            app.set_has_more(false);
-            app.set_page(1);
+            self.reset_catalog(windows);
         }
+    }
+
+    fn reset_catalog(&mut self, windows: &Windows) {
+        self.search_ticket += 1;
+        self.editor_ticket += 1;
+        self.catalog = Catalog::default();
+        let app = windows.find();
+        app.set_error(Default::default());
+        app.set_selected(Default::default());
+        app.set_catalog_query(Default::default());
+        app.set_catalog(Default::default());
+        app.set_catalog_feedback(Default::default());
+        app.set_searching(false);
+        app.set_previewing(false);
+        app.set_has_more(false);
+        app.set_page(1);
     }
 
     fn load_library(&mut self, app: &App, snapshot: AppResult<Snapshot>) {
@@ -225,6 +231,71 @@ impl Session {
         app.set_busy(false);
         self.permissions(app);
         self.refresh_catalog(windows);
+    }
+
+    pub fn inspect(&mut self, app: &App, action: LocalAction) {
+        if app.get_panel() != "account"
+            || app.get_busy()
+            || app.get_switching()
+            || app.get_editing_id() != 0
+            || self.sending > 0
+            || (action == LocalAction::Disconnect && self.profile.is_none())
+        {
+            return;
+        }
+        if self.send(app, Job::Inspect(action)) {
+            app.set_error(Default::default());
+            app.set_managing_data(true);
+            app.set_busy(true);
+            self.permissions(app);
+        }
+    }
+
+    fn end_management(&self, app: &App) {
+        app.set_managing_data(false);
+        app.set_busy(false);
+        self.permissions(app);
+    }
+
+    pub fn answer_local(&mut self, app: &App, yes: bool) {
+        let Some((action, data)) = self.confirmation.take() else {
+            return;
+        };
+        app.set_confirm(Default::default());
+        if !yes || !self.send(app, Job::ApplyLocal(action, data)) {
+            self.end_management(app);
+        }
+    }
+
+    fn local_result(&mut self, windows: &Windows, action: LocalAction, result: AppResult<()>) {
+        let app = &windows.main();
+        match (action, result) {
+            (LocalAction::Disconnect, Ok(())) => {
+                self.account(windows, None);
+                app.set_needs_reconnect(false);
+                app.set_full(false);
+                app.set_message("Disconnected. Saved login removed from this computer.".into());
+            }
+            (LocalAction::Clear, Ok(())) => {
+                self.owner = None;
+                self.library = Library::default();
+                app.set_query(Default::default());
+                app.set_selected(Default::default());
+                self.library.connect(app);
+                app.set_library_state(LibraryState::Ready);
+                windows.editor().set_selected(Default::default());
+                windows.editor().set_draft_notes(Default::default());
+                self.reset_catalog(windows);
+                app.set_message("Local data cleared. Your AniList library is unchanged.".into());
+            }
+            (LocalAction::Disconnect, Err(_)) => app.set_error(
+                "Could not remove the saved login. Check your credential store and try again."
+                    .into(),
+            ),
+            (LocalAction::Clear, Err(_)) => app
+                .set_error("Could not clear local data. Check pending edits and try again.".into()),
+        }
+        self.end_management(app);
     }
 
     pub fn connect(&mut self, app: &App) {
@@ -306,6 +377,19 @@ impl Session {
         let find = &windows.find();
         let editor = &windows.editor();
         match event {
+            Event::Inspected(action, data) if app.get_managing_data() => match data {
+                Ok(data) => {
+                    self.confirmation = Some((action, data));
+                    crate::dialog::local_data(action, data).show(app, "local");
+                }
+                Err(_) => {
+                    app.set_error("Could not check pending edits. Nothing was removed.".into());
+                    self.end_management(app);
+                }
+            },
+            Event::LocalResult(action, result) if app.get_managing_data() => {
+                self.local_result(windows, action, result);
+            }
             Event::LibraryLoaded(snapshot) => self.load_library(app, snapshot),
             Event::AccountRestored(profile) => self.restore_account(windows, profile),
             Event::Status(status) if !self.connecting => app.set_message(status.into()),
@@ -540,7 +624,7 @@ impl Session {
     }
 
     pub fn close(&mut self, app: &App, intent: Intent) -> bool {
-        if !app.get_confirm().is_empty() {
+        if app.get_managing_data() || !app.get_confirm().is_empty() {
             return false;
         }
         if (self.connecting && (intent == Intent::Quit || app.get_panel() == "account"))
@@ -1000,7 +1084,7 @@ mod tests {
 
     fn preview_remote(
         ui: &AppWindow,
-        desktop: &Desktop,
+        desktop: &Rc<Desktop>,
         jobs: &mut tokio::sync::mpsc::UnboundedReceiver<Job>,
     ) -> crate::PanelWindow {
         ui.global::<App>().invoke_open("catalog".into(), 0);
@@ -1178,6 +1262,72 @@ mod tests {
         assert!(!app.get_sending());
         assert_eq!(app.get_pending(), 1);
         assert!(Arc::ptr_eq(&state.library.pending[&10], &latest));
+    }
+
+    #[test]
+    fn disconnect_keeps_cached_rows_and_edits_even_after_a_failed_attempt() {
+        let (ui, desktop, mut jobs) = session();
+        let main = ui.global::<App>();
+        let mut saved = snapshot(40);
+        saved.pending.push(Edit {
+            user_id: 7,
+            id: 10,
+            progress: 1,
+            patch: None,
+        });
+        desktop.receive(Event::LibraryLoaded(Ok(saved)));
+        main.invoke_select_tab(tab_index("COMPLETED"));
+        main.invoke_open("account".into(), 0);
+        let counts = storage::LocalData {
+            edits: 1,
+            accounts: 1,
+        };
+        for success in [false, true] {
+            main.invoke_disconnect();
+            assert!(matches!(
+                jobs.try_recv(),
+                Ok(Job::Inspect(LocalAction::Disconnect))
+            ));
+            desktop.receive(Event::Inspected(LocalAction::Disconnect, Ok(counts)));
+            let prompt = desktop.child(View::Prompt).unwrap();
+            prompt.global::<App>().invoke_answer(true);
+            assert!(matches!(
+                jobs.try_recv(),
+                Ok(Job::ApplyLocal(LocalAction::Disconnect, _))
+            ));
+            desktop.receive(Event::LocalResult(
+                LocalAction::Disconnect,
+                if success {
+                    Ok(())
+                } else {
+                    Err("private error".into())
+                },
+            ));
+            assert_eq!(main.get_error().is_empty(), success);
+            assert_eq!(main.get_connected(), !success);
+            assert_eq!(main.get_rows().row_count(), 1);
+            assert_eq!(main.get_pending(), 1);
+            assert!(main.get_can_edit() && jobs.try_recv().is_err());
+        }
+        main.invoke_clear_local();
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(Job::Inspect(LocalAction::Clear))
+        ));
+        desktop.receive(Event::Inspected(LocalAction::Clear, Ok(counts)));
+        desktop
+            .child(View::Prompt)
+            .unwrap()
+            .global::<App>()
+            .invoke_answer(true);
+        assert!(matches!(
+            jobs.try_recv(),
+            Ok(Job::ApplyLocal(LocalAction::Clear, _))
+        ));
+        desktop.receive(Event::LocalResult(LocalAction::Clear, Ok(())));
+        assert_eq!(main.get_rows().row_count(), 0);
+        assert_eq!(main.get_pending(), 0);
+        assert!(!main.get_connected() && !main.get_can_edit() && jobs.try_recv().is_err());
     }
 
     #[test]
