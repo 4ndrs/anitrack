@@ -132,6 +132,12 @@ impl Desktop {
         change!(main, on_sync_list, |s, w| {
             s.sync(&w.main());
         });
+        change!(main, on_switch_profile, |s, w, index| {
+            s.switch_profile(&w.main(), index);
+        });
+        change!(main, on_remove_profile, |s, w| {
+            s.inspect(&w.main(), LocalAction::Remove);
+        });
         change!(main, on_disconnect, |s, w| {
             s.inspect(&w.main(), LocalAction::Disconnect);
         });

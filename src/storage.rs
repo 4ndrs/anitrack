@@ -82,18 +82,16 @@ fn clear_local_on(conn: &mut SqliteConnection, expected: LocalData) -> AppResult
             "DELETE FROM pending_progress;
              DELETE FROM editor_data;
              DELETE FROM entries;
-             DELETE FROM settings WHERE key IN ('library_owner', 'last_sync');",
+             UPDATE profiles SET last_sync=NULL;",
         )?;
         Ok(())
     })
 }
 
-pub fn load() -> AppResult<Vec<Entry>> {
-    Ok(
-        diesel::sql_query("SELECT * FROM entries ORDER BY title COLLATE NOCASE")
-            .load(&mut connection()?)?,
-    )
-}
+mod profiles;
+pub use profiles::*;
+use profiles::{activate, owner_on};
+
 pub fn window_size() -> Option<(u32, u32)> {
     read_window_size(&mut connection().ok()?)
 }
@@ -119,12 +117,6 @@ fn write_window_size(conn: &mut SqliteConnection, size: (u32, u32)) -> AppResult
     Ok(())
 }
 
-pub fn last_sync() -> Option<String> {
-    diesel::sql_query("SELECT value FROM settings WHERE key = 'last_sync'")
-        .get_result::<Setting>(&mut connection().ok()?)
-        .ok()
-        .map(|s| s.value)
-}
 #[derive(QueryableByName, PartialEq, Debug)]
 pub struct State {
     #[diesel(sql_type = Integer)]
@@ -135,8 +127,12 @@ pub struct State {
     pub progress: i32,
 }
 
-pub fn states() -> AppResult<Vec<State>> {
-    Ok(diesel::sql_query("SELECT id, status, progress FROM entries").load(&mut connection()?)?)
+pub fn states(user: i64) -> AppResult<Vec<State>> {
+    Ok(
+        diesel::sql_query("SELECT id, status, progress FROM entries WHERE user_id=?")
+            .bind::<BigInt, _>(user)
+            .load(&mut connection()?)?,
+    )
 }
 
 #[derive(Default)]
@@ -147,13 +143,13 @@ pub struct Changes {
     pub removed: Vec<i32>,
 }
 
-fn put_entry(conn: &mut SqliteConnection, e: &Entry) -> diesel::QueryResult<()> {
-    diesel::sql_query("INSERT INTO entries (id, status, title, progress, episodes, cover_url, details)
-                VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+fn put_entry(conn: &mut SqliteConnection, user: i64, e: &Entry) -> diesel::QueryResult<()> {
+    diesel::sql_query("INSERT INTO entries (user_id,id, status, title, progress, episodes, cover_url, details)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id,id) DO UPDATE SET
                 status = excluded.status, title = excluded.title, progress = excluded.progress,
                 episodes = excluded.episodes, details = excluded.details, cover_url = excluded.cover_url,
                 cover_data = CASE WHEN entries.cover_url IS excluded.cover_url THEN entries.cover_data END")
-                .bind::<Integer, _>(e.id)
+                .bind::<BigInt,_>(user).bind::<Integer, _>(e.id)
                 .bind::<Text, _>(&e.status)
                 .bind::<Text, _>(&e.title)
                 .bind::<Integer, _>(e.progress)
@@ -175,7 +171,8 @@ fn insert_on(conn: &mut SqliteConnection, user: i64, entry: &Entry, fields: &str
         if owner.value != user.to_string() {
             return Err("Library account changed".into());
         }
-        if diesel::sql_query("SELECT id,status,progress FROM entries WHERE id=?")
+        if diesel::sql_query("SELECT id,status,progress FROM entries WHERE user_id=? AND id=?")
+            .bind::<BigInt, _>(user)
             .bind::<Integer, _>(entry.id)
             .get_result::<State>(conn)
             .optional()?
@@ -183,66 +180,73 @@ fn insert_on(conn: &mut SqliteConnection, user: i64, entry: &Entry, fields: &str
         {
             return Err("Entry already exists".into());
         }
-        put_entry(conn, entry)?;
-        put_fields(conn, entry.id, fields)?;
+        put_entry(conn, user, entry)?;
+        put_fields(conn, user, entry.id, fields)?;
         Ok(())
     })
 }
 
 pub fn apply(user_id: i64, changes: &Changes) -> AppResult<()> {
-    apply_to(&mut connection()?, user_id, changes)
+    connection()?.immediate_transaction(|conn| {
+        if owner_on(conn)? != Some(user_id) {
+            return Err("Library account changed".into());
+        }
+        apply_to(conn, user_id, changes)
+    })
 }
 
 fn apply_to(conn: &mut SqliteConnection, user_id: i64, changes: &Changes) -> AppResult<()> {
-    conn.transaction::<_, diesel::result::Error, _>(|conn| {
+    conn.transaction::<_, Box<dyn Error + Send + Sync>, _>(|conn| {
+        profiles::remember(conn,user_id,None)?;
+        activate(conn,user_id)?;
         for (id,value) in &changes.fields {
-            put_fields(conn,*id,value)?;
+            put_fields(conn,user_id,*id,value)?;
         }
         for id in &changes.removed {
-            diesel::sql_query("DELETE FROM editor_data WHERE id = ?").bind::<Integer,_>(*id).execute(conn)?;
-            diesel::sql_query("DELETE FROM entries WHERE id = ?")
+            diesel::sql_query("DELETE FROM editor_data WHERE user_id=? AND id = ?").bind::<BigInt,_>(user_id).bind::<Integer,_>(*id).execute(conn)?;
+            diesel::sql_query("DELETE FROM entries WHERE user_id=? AND id = ?").bind::<BigInt,_>(user_id)
                 .bind::<Integer, _>(*id)
                 .execute(conn)?;
         }
         for state in &changes.updated {
-            diesel::sql_query("UPDATE entries SET status = ?, progress = ? WHERE id = ?")
+            diesel::sql_query("UPDATE entries SET status = ?, progress = ? WHERE user_id=? AND id = ?")
                 .bind::<Text, _>(&state.status)
                 .bind::<Integer, _>(state.progress)
+                .bind::<BigInt,_>(user_id)
                 .bind::<Integer, _>(state.id)
                 .execute(conn)?;
         }
         for e in &changes.details {
-            put_entry(conn,e)?;
+            put_entry(conn,user_id,e)?;
         }
         // A complete snapshot confirmed these entries were deleted remotely.
         // Leave pending edits for other accounts intact when switching libraries.
         diesel::sql_query("DELETE FROM pending_progress WHERE user_id = ?
-            AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.id = pending_progress.id)")
+            AND NOT EXISTS (SELECT 1 FROM entries WHERE entries.user_id = pending_progress.user_id AND entries.id = pending_progress.id)")
             .bind::<BigInt, _>(user_id)
             .execute(conn)?;
-        diesel::sql_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_owner', ?)")
-            .bind::<Text, _>(user_id.to_string()).execute(conn)?;
-        diesel::sql_query("INSERT OR REPLACE INTO settings (key, value) VALUES ('last_sync', 'Last synced ' || datetime('now') || ' UTC')").execute(conn)?;
+        diesel::sql_query("UPDATE profiles SET last_sync = 'Last synced ' || datetime('now') || ' UTC' WHERE user_id=?")
+            .bind::<BigInt,_>(user_id).execute(conn)?;
         Ok(())
-    })?;
-    Ok(())
+    })
 }
 
-pub fn missing_covers() -> AppResult<Vec<Entry>> {
+pub fn missing_covers(user: i64) -> AppResult<Vec<Entry>> {
     Ok(diesel::sql_query(
-        "SELECT * FROM entries WHERE cover_url IS NOT NULL AND cover_data IS NULL",
+        "SELECT * FROM entries WHERE user_id=? AND cover_url IS NOT NULL AND cover_data IS NULL",
     )
+    .bind::<BigInt, _>(user)
     .load(&mut connection()?)?)
 }
 
-pub fn save_covers(entries: &[Entry]) -> AppResult<()> {
+pub fn save_covers(user: i64, entries: &[Entry]) -> AppResult<()> {
     connection()?.transaction::<_, diesel::result::Error, _>(|conn| {
         for entry in entries {
             if let Some(data) = &entry.cover_data {
                 diesel::sql_query(
-                    "UPDATE entries SET cover_data = ? WHERE id = ? AND cover_url = ?",
+                    "UPDATE entries SET cover_data = ? WHERE user_id=? AND id = ? AND cover_url = ?",
                 )
-                .bind::<Text, _>(data)
+                .bind::<Text, _>(data).bind::<BigInt,_>(user)
                 .bind::<Integer, _>(entry.id)
                 .bind::<Nullable<Text>, _>(&entry.cover_url)
                 .execute(conn)?;
@@ -304,30 +308,30 @@ impl Edit {
 }
 
 pub fn library_owner() -> Option<i64> {
-    diesel::sql_query("SELECT value FROM settings WHERE key = 'library_owner'")
-        .get_result::<Setting>(&mut connection().ok()?)
-        .ok()?
-        .value
-        .parse()
-        .ok()
+    owner_on(&mut connection().ok()?).ok()?
 }
 
 pub fn pending(user_id: i64) -> AppResult<Vec<Edit>> {
+    pending_on(&mut connection()?, user_id)
+}
+
+fn pending_on(conn: &mut SqliteConnection, user_id: i64) -> AppResult<Vec<Edit>> {
     Ok(
         diesel::sql_query("SELECT * FROM pending_progress WHERE user_id = ? ORDER BY id")
             .bind::<BigInt, _>(user_id)
-            .load(&mut connection()?)?,
+            .load(conn)?,
     )
 }
 
 fn queue_on(conn: &mut SqliteConnection, edit: Edit) -> AppResult<()> {
     conn.transaction::<_, diesel::result::Error, _>(|conn| {
         let changed = diesel::sql_query(
-            "UPDATE entries SET progress = ? WHERE id = ?
+            "UPDATE entries SET progress = ? WHERE user_id=? AND id = ?
             AND (episodes IS NULL OR ? <= episodes OR ? < progress)
             AND EXISTS (SELECT 1 FROM settings WHERE key = 'library_owner' AND value = ?)",
         )
         .bind::<Integer, _>(edit.progress)
+        .bind::<BigInt, _>(edit.user_id)
         .bind::<Integer, _>(edit.id)
         .bind::<Integer, _>(edit.progress)
         .bind::<Integer, _>(edit.progress)
@@ -364,22 +368,33 @@ fn acknowledge_on(
         }
         if let Some(saved) = saved {
             let changed = diesel::sql_query(
-                "UPDATE entries SET status = ? WHERE id = ?
+                "UPDATE entries SET status = ? WHERE user_id=? AND id = ?
                 AND EXISTS (SELECT 1 FROM settings WHERE key = 'library_owner' AND value = ?)",
             )
             .bind::<Text, _>(&saved.status)
+            .bind::<BigInt, _>(edit.user_id)
             .bind::<Integer, _>(edit.id)
             .bind::<Text, _>(edit.user_id.to_string())
             .execute(conn)?;
-            if changed != 1 {
-                return Err("Library account or entry changed".into());
+            if changed == 0 {
+                // Older versions kept unsent edits when replacing the single
+                // cached library. The next complete sync supplies those rows.
+                if owner_on(conn)? == Some(edit.user_id) {
+                    return Ok(true);
+                }
+                return Err("Library account changed".into());
             }
             // Older libraries still need the lazy fetch for notes, dates and score.
-            if let Some(data) = editor_data_on(conn, edit.id)? {
+            if let Some(data) = editor_data_on(conn, edit.user_id, edit.id)? {
                 let mut fields: serde_json::Map<String, serde_json::Value> =
                     serde_json::from_str(&data)?;
                 saved.update_fields(&mut fields);
-                put_fields(conn, edit.id, &serde_json::to_string(&fields)?)?;
+                put_fields(
+                    conn,
+                    edit.user_id,
+                    edit.id,
+                    &serde_json::to_string(&fields)?,
+                )?;
             }
         }
         Ok(true)
@@ -423,7 +438,7 @@ fn cache_conflict_on(
         if current.as_ref() != Some(edit) {
             return Ok(());
         }
-        if let Some(data) = editor_data_on(conn, edit.id)? {
+        if let Some(data) = editor_data_on(conn, edit.user_id, edit.id)? {
             let mut cached: Map<String, Value> = serde_json::from_str(&data)?;
             let pending = edit.values()?;
             for key in ["startedAt", "completedAt"] {
@@ -433,19 +448,25 @@ fn cache_conflict_on(
                     cached.insert(key.into(), date.clone());
                 }
             }
-            put_fields(conn, edit.id, &serde_json::to_string(&cached)?)?;
+            put_fields(
+                conn,
+                edit.user_id,
+                edit.id,
+                &serde_json::to_string(&cached)?,
+            )?;
         }
         Ok(())
     })
 }
 
-pub fn editor_data(id: i32) -> AppResult<Option<String>> {
-    editor_data_on(&mut connection()?, id)
+pub fn editor_data(user: i64, id: i32) -> AppResult<Option<String>> {
+    editor_data_on(&mut connection()?, user, id)
 }
 
-fn editor_data_on(conn: &mut SqliteConnection, id: i32) -> AppResult<Option<String>> {
+fn editor_data_on(conn: &mut SqliteConnection, user: i64, id: i32) -> AppResult<Option<String>> {
     Ok(
-        diesel::sql_query("SELECT value FROM editor_data WHERE id = ?")
+        diesel::sql_query("SELECT value FROM editor_data WHERE user_id=? AND id = ?")
+            .bind::<BigInt, _>(user)
             .bind::<Integer, _>(id)
             .get_result::<Setting>(conn)
             .optional()?
@@ -453,14 +474,19 @@ fn editor_data_on(conn: &mut SqliteConnection, id: i32) -> AppResult<Option<Stri
     )
 }
 
-pub fn cache_fields(id: i32, value: &str) -> AppResult<()> {
-    put_fields(&mut connection()?, id, value)?;
+pub fn cache_fields(user: i64, id: i32, value: &str) -> AppResult<()> {
+    put_fields(&mut connection()?, user, id, value)?;
     Ok(())
 }
 
-fn put_fields(conn: &mut SqliteConnection, id: i32, value: &str) -> diesel::QueryResult<()> {
-    diesel::sql_query("INSERT INTO editor_data (id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value = excluded.value WHERE value != excluded.value")
-        .bind::<Integer,_>(id).bind::<Text,_>(value).execute(conn)?;
+fn put_fields(
+    conn: &mut SqliteConnection,
+    user: i64,
+    id: i32,
+    value: &str,
+) -> diesel::QueryResult<()> {
+    diesel::sql_query("INSERT INTO editor_data (user_id,id,value) VALUES (?,?,?) ON CONFLICT(user_id,id) DO UPDATE SET value = excluded.value WHERE value != excluded.value")
+        .bind::<BigInt,_>(user).bind::<Integer,_>(id).bind::<Text,_>(value).execute(conn)?;
     Ok(())
 }
 
@@ -484,7 +510,7 @@ fn save_changes_on(
     today: &Value,
 ) -> AppResult<(Edit, String)> {
     conn.transaction(|conn| {
-        let mut fields = editor_data_on(conn, entry.id)?
+        let mut fields = editor_data_on(conn, user, entry.id)?
             .map(|s| serde_json::from_str::<Map<String, Value>>(&s))
             .transpose()?;
         let previous =
@@ -493,9 +519,11 @@ fn save_changes_on(
                 .bind::<Integer, _>(entry.id)
                 .get_result::<Edit>(conn)
                 .optional()?;
-        let current = diesel::sql_query("SELECT id,status,progress FROM entries WHERE id = ?")
-            .bind::<Integer, _>(entry.id)
-            .get_result::<State>(conn)?;
+        let current =
+            diesel::sql_query("SELECT id,status,progress FROM entries WHERE user_id=? AND id = ?")
+                .bind::<BigInt, _>(user)
+                .bind::<Integer, _>(entry.id)
+                .get_result::<State>(conn)?;
         let progress = changes
             .get("progress")
             .map(|n| serde_json::from_value(n.clone()))
@@ -536,15 +564,16 @@ fn save_changes_on(
             edit.merge(pending)?;
         }
         queue_on(conn, edit.clone())?;
-        diesel::sql_query("UPDATE entries SET status = ? WHERE id = ?")
+        diesel::sql_query("UPDATE entries SET status = ? WHERE user_id=? AND id = ?")
             .bind::<Text, _>(&status)
+            .bind::<BigInt, _>(edit.user_id)
             .bind::<Integer, _>(edit.id)
             .execute(conn)?;
         if let Some(fields) = &mut fields {
             changes.remove("status");
             changes.remove("progress");
             fields.extend(changes);
-            put_fields(conn, edit.id, &serde_json::to_string(fields)?)?;
+            put_fields(conn, edit.user_id, edit.id, &serde_json::to_string(fields)?)?;
         }
         Ok((edit, status))
     })
@@ -565,10 +594,12 @@ fn forget_on(conn: &mut SqliteConnection, user: i64, id: i32) -> AppResult<()> {
             .bind::<BigInt, _>(user)
             .bind::<Integer, _>(id)
             .execute(conn)?;
-        diesel::sql_query("DELETE FROM entries WHERE id = ?")
+        diesel::sql_query("DELETE FROM entries WHERE user_id=? AND id = ?")
+            .bind::<BigInt, _>(user)
             .bind::<Integer, _>(id)
             .execute(conn)?;
-        diesel::sql_query("DELETE FROM editor_data WHERE id = ?")
+        diesel::sql_query("DELETE FROM editor_data WHERE user_id=? AND id = ?")
+            .bind::<BigInt, _>(user)
             .bind::<Integer, _>(id)
             .execute(conn)?;
         Ok(())
@@ -596,7 +627,7 @@ impl Scratch {
     }
 
     pub fn fields(&mut self, id: i32) -> AppResult<Value> {
-        let data = editor_data_on(&mut self.0, id)?.ok_or("Missing demo fields")?;
+        let data = editor_data_on(&mut self.0, Self::USER, id)?.ok_or("Missing demo fields")?;
         Ok(serde_json::from_str(&data)?)
     }
 
@@ -619,8 +650,54 @@ impl Scratch {
 
 #[cfg(test)]
 mod tests {
+    use super::profiles::{entries_on, profiles_on};
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn upgrading_preserves_library_owner_and_other_profiles_pending_edits() {
+        use diesel::connection::SimpleConnection;
+        let mut db = SqliteConnection::establish(":memory:").unwrap();
+        for _ in 0..3 {
+            db.run_next_migration(MIGRATIONS).unwrap();
+        }
+        db.batch_execute(
+            "INSERT INTO settings VALUES ('library_owner','7'),('last_sync','yesterday');
+            INSERT INTO entries VALUES (1,'CURRENT','Shared',3,12,'url','cover','{}');
+            INSERT INTO editor_data VALUES (1,'notes');
+            INSERT INTO pending_progress VALUES (8,1,1,NULL);",
+        )
+        .unwrap();
+        db.run_pending_migrations(MIGRATIONS).unwrap();
+        let profiles = profiles_on(&mut db).unwrap();
+        assert_eq!(profiles.len(), 2);
+        let old = profiles.iter().find(|p| p.user_id == 7).unwrap();
+        assert_eq!(old.last_sync.as_deref(), Some("yesterday"));
+        assert_eq!(old.titles, 1);
+        let other = profiles.iter().find(|p| p.user_id == 8).unwrap();
+        assert_eq!((other.titles, other.pending), (0, 1));
+        assert_eq!(
+            entries_on(&mut db, 7).unwrap()[0].cover_data.as_deref(),
+            Some("cover")
+        );
+        assert_eq!(
+            editor_data_on(&mut db, 7, 1).unwrap().as_deref(),
+            Some("notes")
+        );
+        assert_eq!(editor_data_on(&mut db, 8, 1).unwrap(), None);
+
+        activate(&mut db, 8).unwrap();
+        let pending = pending_on(&mut db, 8).unwrap().pop().unwrap();
+        let saved = ProgressResult {
+            status: "COMPLETED".into(),
+            repeat: 0,
+            started_at: Value::Null,
+            completed_at: Value::Null,
+        };
+        assert!(acknowledge_on(&mut db, &pending, Some(&saved)).unwrap());
+        assert!(pending_on(&mut db, 8).unwrap().is_empty());
+        assert_eq!(entries_on(&mut db, 7).unwrap()[0].status, "CURRENT");
+    }
 
     #[test]
     fn local_data_warning_counts_pending_edits_across_accounts() {
@@ -645,11 +722,11 @@ mod tests {
         db.run_pending_migrations(MIGRATIONS).unwrap();
         write_window_size(&mut db, (960, 600)).unwrap();
         apply_to(&mut db, 7, &Changes::default()).unwrap();
-        db.batch_execute("INSERT INTO entries(id,status,title,progress,cover_data,details)
-            VALUES(1,'CURRENT','Sample',1,'cover','{}');
-            INSERT INTO editor_data VALUES(1,'notes');
+        db.batch_execute("INSERT INTO entries(user_id,id,status,title,progress,cover_data,details)
+            VALUES(7,1,'CURRENT','Sample',1,'cover','{}');
+            INSERT INTO editor_data VALUES(7,1,'notes');
             INSERT INTO pending_progress VALUES(7,1,1,NULL),(8,1,2,NULL);
-            CREATE TRIGGER fail_clear BEFORE DELETE ON settings BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
+            CREATE TRIGGER fail_clear BEFORE UPDATE ON profiles BEGIN SELECT RAISE(ABORT,'stop'); END;").unwrap();
         let before = local_data_on(&mut db).unwrap();
         assert!(clear_local_on(&mut db, before).is_err());
         db.batch_execute("DROP TRIGGER fail_clear").unwrap();
@@ -658,13 +735,13 @@ mod tests {
             diesel::sql_query(
                 "SELECT CAST((SELECT COUNT(*) FROM entries) +
                 (SELECT COUNT(*) FROM editor_data) + (SELECT COUNT(*) FROM pending_progress)
-                + (SELECT COUNT(*) FROM settings WHERE key != 'window_size') AS TEXT) AS value",
+                + (SELECT COUNT(*) FROM profiles WHERE last_sync IS NOT NULL) AS TEXT) AS value",
             )
             .get_result::<Setting>(db)
             .unwrap()
             .value
         };
-        assert_eq!(remaining(&mut db), "6");
+        assert_eq!(remaining(&mut db), "5");
         clear_local_on(&mut db, before).unwrap();
         drop(db);
         let mut reopened = open();
@@ -677,7 +754,7 @@ mod tests {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
         apply_to(conn, 7, &Changes::default()).unwrap();
-        diesel::sql_query("UPDATE settings SET value='previous' WHERE key='last_sync'")
+        diesel::sql_query("UPDATE profiles SET last_sync='previous' WHERE user_id=7")
             .execute(conn)
             .unwrap();
         let entry = Entry {
@@ -718,7 +795,7 @@ mod tests {
             "{}"
         );
         assert_eq!(
-            diesel::sql_query("SELECT value FROM settings WHERE key='last_sync'")
+            diesel::sql_query("SELECT last_sync AS value FROM profiles WHERE user_id=7")
                 .get_result::<Setting>(conn)
                 .unwrap()
                 .value,
@@ -766,9 +843,9 @@ mod tests {
                 cover_data: None,
                 details: "{}".into(),
             };
-            put_entry(conn, &entry).unwrap();
+            put_entry(conn, 7, &entry).unwrap();
             if !fields.is_null() {
-                put_fields(conn, 1, &fields.to_string()).unwrap();
+                put_fields(conn, 7, 1, &fields.to_string()).unwrap();
             }
             let (edit, _) = save_changes_on(
                 conn,
@@ -784,7 +861,7 @@ mod tests {
                 "{entry:?}"
             );
             if fields.is_null() {
-                assert!(editor_data_on(conn, 1).unwrap().is_none());
+                assert!(editor_data_on(conn, 7, 1).unwrap().is_none());
             }
         };
         for total in [Some(12), None] {
@@ -867,7 +944,7 @@ mod tests {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
         apply_to(conn, 7, &Changes::default()).unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',0,1,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'CURRENT','A',0,1,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let entry = diesel::sql_query("SELECT * FROM entries")
@@ -875,6 +952,7 @@ mod tests {
             .unwrap();
         put_fields(
             conn,
+            7,
             1,
             r#"{"startedAt":{"year":2026},"completedAt":{"year":2026}}"#,
         )
@@ -905,7 +983,7 @@ mod tests {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
         apply_to(conn, 4, &Changes::default()).unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (17,'CURRENT','A',5,6,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (4,17,'CURRENT','A',5,6,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let entry = diesel::sql_query("SELECT * FROM entries")
@@ -915,6 +993,7 @@ mod tests {
         let start = json!({"year":2026,"month":12,"day":28});
         put_fields(
             conn,
+            4,
             17,
             r#"{"startedAt":null,"completedAt":null,"notes":"original"}"#,
         )
@@ -934,7 +1013,7 @@ mod tests {
         });
         assert!(save(conn, json!({"notes":"later"})).is_err());
         let cached: Value =
-            serde_json::from_str(&editor_data_on(conn, 17).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&editor_data_on(conn, 4, 17).unwrap().unwrap()).unwrap();
         assert_eq!(
             cached,
             json!({"startedAt":start,"completedAt":finish,"notes":"original"})
@@ -947,7 +1026,7 @@ mod tests {
         apply_to(conn, 5, &Changes::default()).unwrap();
         cache_conflict_on(conn, &fixed, &remote).unwrap();
         let cached: Value =
-            serde_json::from_str(&editor_data_on(conn, 17).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&editor_data_on(conn, 4, 17).unwrap().unwrap()).unwrap();
         assert_eq!(cached["startedAt"], start);
     }
 
@@ -956,7 +1035,7 @@ mod tests {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
         apply_to(conn, 7, &Changes::default()).unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'REPEATING','A',0,1,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'REPEATING','A',0,1,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let entry = diesel::sql_query("SELECT * FROM entries")
@@ -977,7 +1056,7 @@ mod tests {
                 .to_string()
                 .contains("Sync list")
         );
-        put_fields(conn, 1, r#"{"repeat":1000}"#).unwrap();
+        put_fields(conn, 7, 1, r#"{"repeat":1000}"#).unwrap();
         let (edit, status) = finish(conn, json!({"progress":1})).unwrap();
         assert_eq!(status, "COMPLETED");
         assert_eq!(edit.values().unwrap()["repeat"], 1000);
@@ -1000,7 +1079,7 @@ mod tests {
             },
         )
         .unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'PLANNING','A',0,2,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'PLANNING','A',0,2,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let series = diesel::sql_query("SELECT * FROM entries")
@@ -1066,7 +1145,7 @@ mod tests {
             },
         )
         .unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'PLANNING','A',0,1,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'PLANNING','A',0,1,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let entry = || diesel::sql_query("SELECT * FROM entries");
@@ -1098,8 +1177,10 @@ mod tests {
             json!({"progress":1,"status":"COMPLETED","startedAt":today,"completedAt":today})
         );
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&editor_data_on(conn, 1).unwrap().unwrap())
-                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(
+                &editor_data_on(conn, 7, 1).unwrap().unwrap()
+            )
+            .unwrap(),
             json!({"notes":"keep","startedAt":today,"completedAt":today})
         );
         crate::sync::tests::retry_movie(queued, |sent, result| {
@@ -1111,7 +1192,7 @@ mod tests {
             "COMPLETED"
         );
         let after: Value =
-            serde_json::from_str(&editor_data_on(conn, 1).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&editor_data_on(conn, 7, 1).unwrap().unwrap()).unwrap();
         assert_eq!(
             after,
             json!({"notes":"keep","startedAt":today,"completedAt":today,"repeat":0})
@@ -1137,7 +1218,7 @@ mod tests {
             },
         )
         .unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',11,12,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'CURRENT','A',11,12,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let edit = Edit {
@@ -1170,7 +1251,7 @@ mod tests {
         assert_eq!(entry.status, "COMPLETED");
         assert_eq!(entry.progress, 12);
         assert_eq!(
-            editor_data_on(conn, 1).unwrap().as_deref(),
+            editor_data_on(conn, 7, 1).unwrap().as_deref(),
             Some(r#"{"completedAt":null,"notes":null,"repeat":0,"startedAt":null}"#)
         );
     }
@@ -1184,7 +1265,7 @@ mod tests {
             ..Default::default()
         };
         apply_to(conn, 7, &changes).unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',1,12,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'CURRENT','A',1,12,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let old = Edit {
@@ -1243,7 +1324,7 @@ mod tests {
         let conn = &mut SqliteConnection::establish(":memory:").unwrap();
         conn.run_pending_migrations(MIGRATIONS).unwrap();
         apply_to(conn, 7, &Changes::default()).unwrap();
-        diesel::sql_query("INSERT INTO entries VALUES (1,'CURRENT','A',1,12,NULL,NULL,'{}')")
+        diesel::sql_query("INSERT INTO entries VALUES (7,1,'CURRENT','A',1,12,NULL,NULL,'{}')")
             .execute(conn)
             .unwrap();
         let first = Edit {
@@ -1310,7 +1391,7 @@ mod tests {
         };
         assert!(acknowledge_on(conn, &latest, Some(&current)).unwrap());
         // A legacy library must still fetch its missing editor data on first open.
-        assert!(editor_data_on(conn, 1).unwrap().is_none());
+        assert!(editor_data_on(conn, 7, 1).unwrap().is_none());
         assert!(pending(conn).is_empty());
 
         queue_on(conn, latest.clone()).unwrap();
@@ -1331,8 +1412,8 @@ mod tests {
         conn.run_pending_migrations(MIGRATIONS).unwrap();
         diesel::sql_query(
             "INSERT INTO entries VALUES
-            (1,'CURRENT','A',1,12,'a','cached','{}'),
-            (2,'CURRENT','B',1,12,'b','cached','{}')",
+            (7,1,'CURRENT','A',1,12,'a','cached','{}'),
+            (7,2,'CURRENT','B',1,12,'b','cached','{}')",
         )
         .execute(conn)
         .unwrap();

@@ -81,6 +81,7 @@ impl Library {
 
     pub fn refresh(&self, app: &App) {
         app.set_pending(self.pending.len() as i32);
+        app.set_title_count(self.entries.len() as i32);
         app.set_counts(
             TABS.map(|(status, _)| {
                 self.entries.iter().filter(|e| e.status == status).count() as i32

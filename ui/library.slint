@@ -41,7 +41,8 @@ component Header inherits Rectangle {
     }
     account := Action {
         x: sync.x - root.gap - self.width;
-        label: "Account";
+        label: App.other-profiles.length > 0 && root.width > 700px
+            ? "Account · " + App.account-name : "Account";
         enabled: App.panel == "" && !App.busy;
         clicked => { App.open("account", 0); }
     }

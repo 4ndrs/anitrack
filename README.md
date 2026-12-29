@@ -186,16 +186,24 @@ again later. You can keep your current token.
 
 </details>
 
-<details>
-<summary>Switch accounts</summary>
+## Saved profiles
 
-Under **Account**, select **Connect another account** and authorize again.
-Your current connection stays active until AniTrack verifies the new token.
-Select **Sync list** to load the new library.
+Open **Account** to see the active profile and its title and pending edit
+counts. Select **Switch** next to another profile to open its library,
+even offline. AniTrack reopens the last profile you used.
 
-![Connect another account with empty client ID and token fields](docs/previews/connect.png)
+![Account showing the active profile and another saved profile with two pending edits](docs/previews/profiles.png)
 
-</details>
+Select **Add account** and authorize with AniList. If you’re disconnected,
+select **Connect an account** instead. A new profile starts empty until
+you select **Sync list**. Signing in to an existing account reopens its
+saved library. Cancelling leaves the current profile in place.
+
+![Add account with empty client ID and token fields](docs/previews/connect.png)
+
+When you upgrade, AniTrack keeps your cached library and saved login.
+If they belong to different accounts, you’ll find them in separate
+profiles. Edits stay with the account that made them.
 
 ## Sync and offline edits
 
@@ -319,47 +327,54 @@ The [privacy policy](https://anitrack.4ndrs.dev/privacy) explains what AniTrack
 stores on your computer and what it sends to AniList. You can also open it
 from **Account** before you connect.
 
-In **Account**, scroll to **On this computer**. Before removing anything,
-sync each account whose edits you want to keep and check the changes on
-AniList. The confirmation counts pending edits across all accounts, even
-when you can only see one library.
+Open **Account** and scroll to **On this computer**. Before removing a
+profile or clearing local data, sync each account whose edits you want to
+keep and check the changes on AniList.
 
-![Account panel with Disconnect and Clear local data under On this computer](docs/previews/local-data.png)
+![Account panel with Disconnect, Clear local data and Remove profile](docs/previews/local-data.png)
 
-**Disconnect** removes the saved login. Your offline library, notes and
-pending edits remain accessible to anyone using your computer account.
-Reconnect to the same AniList account and select **Sync list** to send
-pending edits.
+**Disconnect** removes the active profile’s saved login. Anyone using
+your computer account can still open the library, including notes and
+pending edits. Reconnect to the same AniList account and select **Sync
+list** to send them.
 
-![Disconnect confirmation showing three pending edits across two accounts](docs/previews/disconnect.png)
+![Disconnect confirmation showing one pending edit](docs/previews/disconnect.png)
 
-**Clear local data** removes the cached list, covers, notes and pending
-edits for every account in this computer profile. **Unsent edits are lost.**
-Your saved login and window size stay in place. If you’re still connected,
-select **Sync list** to download your library again.
+**Remove profile** deletes the selected profile, its login, library and
+unsent edits from this computer. The confirmation shows the profile name
+and pending edit count. Other profiles are unaffected.
+
+![Remove profile confirmation naming the profile and warning about two pending edits](docs/previews/remove-profile.png)
+
+**Clear local data** removes offline lists, covers, notes and pending
+edits for **all profiles**. Unsent edits are lost. Profile names, saved
+logins and window size stay in place. Select **Sync list** in each
+connected profile to download its library again.
 
 ![Clear local data confirmation warning that unsent edits will be lost](docs/previews/clear-local.png)
 
-On a shared computer, use both actions. You can clear local data even
-after disconnecting. Neither action deletes entries from AniList.
+On a shared computer, remove each profile you used. None of these
+actions changes your list on AniList.
 To revoke the app’s access, open [AniList’s Apps settings](https://anilist.co/settings/apps).
 Revoking access leaves local copies in place.
 
 ### Database and backups
 
 Quit AniTrack before copying the database or switching builds. Installed
-and development builds share the same file by default.
+and development builds share the same file by default. Back it up before
+upgrading to saved profiles. Use a pre-upgrade backup if you go back to
+an older version.
 
 - **macOS** — `~/Library/Application Support/anitrack/anitrack.sqlite3`
 - **Linux** — `$XDG_DATA_HOME/anitrack/anitrack.sqlite3`, usually
   `~/.local/share/anitrack/anitrack.sqlite3`
 
 Keep backups private. The database is unencrypted and contains your list,
-covers, notes, account ID, settings and pending edits. A fresh sync can’t
+covers, notes, account IDs, profile names, settings and pending edits. A fresh sync can’t
 recover changes you haven’t sent.
 
-Your token is stored separately in macOS Keychain or your Linux desktop
-keyring. If you restore the database on another computer, reconnect to AniList.
+Each account’s token is stored separately in macOS Keychain or your Linux
+desktop keyring. If you restore the database on another computer, reconnect to AniList.
 
 ## License
 

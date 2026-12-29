@@ -34,9 +34,14 @@ pub fn local_data(
             "Remove the saved login from this computer. Your library and pending edits stay on this device. To revoke access, use AniList’s Apps settings.",
             "Disconnect",
         ),
+        LocalAction::Remove => (
+            "Remove profile?",
+            "Remove this profile’s login, library and unsent edits from this computer. Other profiles and your list on AniList stay intact.",
+            "Remove profile",
+        ),
         LocalAction::Clear => (
             "Clear local data?",
-            "Remove the offline list, covers and notes for all accounts on this computer. Unsent edits will be lost. This keeps your saved login and leaves AniList unchanged.",
+            "Clear every profile’s offline library, covers and notes on this computer. Unsent edits will be lost. Profiles and saved logins stay here. AniList is unchanged.",
             "Clear local data",
         ),
     };
