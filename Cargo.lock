@@ -97,6 +97,7 @@ name = "anitrack"
 version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "chrono",
  "diesel",
  "diesel_migrations",
@@ -105,6 +106,7 @@ dependencies = [
  "image",
  "keyring",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "slint",

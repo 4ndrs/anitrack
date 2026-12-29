@@ -230,6 +230,10 @@ async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
             json!({"query":"query { Viewer { id name avatar { medium } } }"}),
         )
         .await?;
+    parse_viewer(&response)
+}
+
+fn parse_viewer(response: &Value) -> AppResult<Owner> {
     if response["data"].get("Viewer").is_some_and(Value::is_null) {
         return Err(Failure::Unauthorized.into());
     }
@@ -268,6 +272,25 @@ pub async fn connect(
         })
     })
     .await
+}
+
+#[cfg(feature = "signin-trial")]
+pub async fn verify_trial(client: &Client, endpoint: &str, token: &str) -> AppResult<Profile> {
+    let response: Value = client
+        .post(endpoint)
+        .bearer_auth(token)
+        .json(&json!({"query":"query { Viewer { id name } }"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let owner = parse_viewer(&response)?;
+    Ok(Profile {
+        id: Some(owner.id),
+        name: Some(owner.name),
+        avatar_url: None,
+    })
 }
 
 async fn verify_and_save<T>(

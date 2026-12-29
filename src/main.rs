@@ -13,6 +13,8 @@ mod frame;
 mod headless;
 mod library;
 mod progress;
+#[cfg(feature = "signin-trial")]
+mod signin;
 mod storage;
 mod sync;
 mod window;
@@ -46,6 +48,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         println!("{VERSION}");
         return Ok(());
+    }
+    #[cfg(feature = "signin-trial")]
+    if cfg!(feature = "signin-trial") {
+        return signin::run();
     }
     frame::init()?;
     let (ui, desktop) = create_app()?;

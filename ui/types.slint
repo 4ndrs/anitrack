@@ -33,6 +33,26 @@ export struct ProfileRow {
 }
 
 export global App {
+    in-out property <bool> signin-trial;
+    in-out property <bool> reconnecting;
+    in-out property <string> signin-stage;
+    in-out property <string> match-number;
+    in-out property <string> signin-code;
+    in-out property <string> signin-notice;
+    in-out property <string> candidate-name;
+    callback start-signin();
+    callback cancel-signin();
+    callback redeem-signin();
+    callback accept-signin();
+    public function reset-signin() {
+        self.signin-stage = "";
+        self.signin-code = "";
+        self.match-number = "";
+        self.candidate-name = "";
+        self.signin-notice = "";
+        self.reconnecting = false;
+    }
+
     in-out property <[ProfileRow]> other-profiles;
     in-out property <bool> has-profile;
     in-out property <bool> first-sync;

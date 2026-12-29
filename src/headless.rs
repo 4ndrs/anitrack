@@ -1877,3 +1877,41 @@ fn date_picker_fits_the_minimum_window_and_supports_the_keyboard() {
     app.settle();
     assert_eq!(draft.get_draft_finish(), "2025-09-28");
 }
+
+#[cfg(feature = "signin-trial")]
+#[test]
+fn browser_signin_needs_confirmation_and_close_cancels_the_attempt() {
+    let (mut app, _) = OffscreenApp::starting();
+    app.desktop.receive(Event::LibraryLoaded(Ok(Snapshot {
+        entries: vec![],
+        owner: None,
+        pending: vec![],
+        last_sync: None,
+    })));
+    app.desktop.receive(Event::AccountRestored(None));
+    let state = app.app();
+    state.set_demo(true);
+    state.set_signin_trial(true);
+    state.set_version("AniTrack · Sign-in trial".into());
+    state.invoke_open("account".into(), 0);
+    app.settle();
+    app.capture("browser-start");
+    let state = app.app();
+    state.set_signin_stage("waiting".into());
+    state.set_match_number("123456".into());
+    app.settle();
+    app.capture("browser-waiting");
+    app.resize(PhysicalSize::new(480, 480));
+    app.settle();
+    app.capture("browser-narrow");
+    app.app().set_signin_stage("confirm".into());
+    app.app().set_candidate_name("Evening Post".into());
+    app.settle();
+    app.capture("browser-confirm");
+    assert!(!app.app().get_connected());
+    app.key(Key::Escape);
+    app.settle();
+    assert!(app.app().get_panel().is_empty());
+    assert!(app.app().get_signin_stage().is_empty());
+    assert!(app.app().get_candidate_name().is_empty());
+}

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AniTrack Sign-in Trial
+NoDisplay=true
+Terminal=false
+Exec=anitrack-signin-trial %u
+MimeType=x-scheme-handler/dev.4ndrs.anitrack.trial;

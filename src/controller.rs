@@ -718,6 +718,10 @@ impl Session {
     }
 
     fn dismiss(&mut self, app: &App) {
+        if app.get_signin_trial() && app.get_panel() == "account" {
+            app.invoke_cancel_signin();
+            app.invoke_reset_signin();
+        }
         if app.get_panel() == "catalog" && app.get_searching() {
             self.search_ticket += 1;
             app.set_searching(false);

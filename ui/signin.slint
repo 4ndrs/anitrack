@@ -1,0 +1,95 @@
+import { App } from "types.slint";
+import { Action, Eyebrow, Field } from "controls.slint";
+
+component Copy inherits Text {
+    wrap: word-wrap;
+    color: #b5c5d5;
+    font-size: 15px;
+    line-height-factor: 1.3;
+}
+
+export component SignIn inherits VerticalLayout {
+    spacing: 16px;
+    private property <string> stage: App.signin-stage;
+    Eyebrow { text: "LOCAL TRIAL"; }
+    Text {
+        color: #e3edf6;
+        font-size: 24px;
+        font-weight: 700;
+        text: root.stage == "confirm" ? "Is this your account?"
+            : root.stage == "waiting" ? "Check your browser"
+            : App.reconnecting ? "Reconnect to AniList" : "Connect AniList";
+    }
+    if root.stage == "": Copy {
+        text: App.reconnecting ? "Choose " + App.account-name + " in your browser to reconnect this profile."
+            : "Try signing in with a sample account. Your real library and saved logins stay untouched.";
+    }
+    if root.stage == "": Action {
+        label: "Sign in with AniList ↗";
+        primary: true;
+        init => { self.focus(); }
+        clicked => { App.start-signin(); }
+    }
+    if root.stage == "starting" || root.stage == "checking": Copy {
+        text: root.stage == "starting" ? "Opening your browser…" : "Verifying the account…";
+    }
+    if root.stage == "waiting": VerticalLayout {
+        spacing: 14px;
+        Copy { text: "Approve access and check that this number matches before opening AniTrack."; }
+        Rectangle {
+            background: #192a3d;
+            border-radius: 7px;
+            height: 74px;
+            Text {
+                color: #e3edf6; font-size: 30px; font-weight: 700;
+                letter-spacing: 5px;
+                text: App.match-number;
+            }
+        }
+        Copy { text: "If the browser can’t open AniTrack, choose “Use a code instead” and enter the eight characters here."; }
+        HorizontalLayout {
+            spacing: 10px;
+            code := Field {
+                label: "One-time code";
+                init => { self.focus(); }
+                placeholder: self.label;
+                value <=> App.signin-code;
+                accepted => { if submit.enabled { App.redeem-signin(); } }
+            }
+            submit := Action {
+                label: "Continue";
+                primary: true;
+                enabled: App.signin-code != "";
+                clicked => { App.redeem-signin(); }
+            }
+        }
+    }
+    if root.stage == "confirm": VerticalLayout {
+        spacing: 14px;
+        Rectangle {
+            height: 70px;
+            background: #192a3d;
+            border-radius: 6px;
+            Text {
+                width: parent.width - 30px;
+                overflow: elide;
+                font-size: 19px;
+                font-weight: 700;
+                color: #e3edf6;
+                text: App.candidate-name;
+            }
+        }
+        Copy { text: "This sample profile stays in memory until you quit. No changes will be sent to AniList."; }
+        Action {
+            label: "Confirm account";
+            init => { self.focus(); }
+            primary: true;
+            clicked => { App.accept-signin(); }
+        }
+    }
+    if App.signin-notice != "": Copy { text: App.signin-notice; color: #ff9aab; }
+    if root.stage != "" || App.switching: Action {
+        label: "Cancel";
+        clicked => { App.cancel-signin(); }
+    }
+}

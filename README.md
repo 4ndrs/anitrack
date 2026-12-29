@@ -152,6 +152,12 @@ an in-memory database and never accesses your credentials or the network.
 cargo run --locked --release --features demo
 ```
 
+The [browser sign-in trial](docs/browser-sign-in-trial.md) lets you try
+the return from your browser with two sample accounts. It requires a
+separate development build and a local sample server.
+
+![Account panel with the local trial sign-in button](docs/previews/browser-sign-in.png)
+
 ## Connect to AniList
 
 1. Open **Account** and select **Open AniList developer settings**.
