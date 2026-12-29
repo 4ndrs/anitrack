@@ -166,7 +166,28 @@ cargo run --locked --release --features demo
 ![Account before connecting, with empty client ID and token fields and the Privacy policy link](docs/previews/authorize.png)
 
 <details>
-<summary>Switch accounts or renew an expired token</summary>
+<summary>Reconnect after AniList access expires or is revoked</summary>
+
+Select **Reconnect** above your list, or open **Account** and select
+**Reconnect to AniList**. You can still browse your saved list and edit
+episodes while disconnected.
+
+![Account panel with the Reconnect to AniList button and an expired access message](docs/previews/reconnect.png)
+
+Enter your existing client ID and select **Authorize in browser**.
+Sign in to the same AniList account, paste the new token and select
+**Reconnect**. Close **Account** and select **Sync list** to retry
+pending edits. Cancelling leaves your edits on this computer.
+
+![Reconnect form with an empty client ID field, token field and Cancel button](docs/previews/renew.png)
+
+If AniList times out, is unavailable or asks you to slow down, try syncing
+again later. You can keep your current token.
+
+</details>
+
+<details>
+<summary>Switch accounts</summary>
 
 Under **Account**, select **Connect another account** and authorize again.
 Your current connection stays active until AniTrack verifies the new token.

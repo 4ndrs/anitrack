@@ -1309,6 +1309,76 @@ fn numeric_fields_reject_mixed_paste_and_keep_one_decimal_for_scores() {
 }
 
 #[test]
+fn expired_access_allows_reconnecting_or_canceling() {
+    use crate::sync::{Failure, Profile};
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    let profile = Profile {
+        id: Some(7),
+        name: Some("Evening Post".into()),
+        avatar_url: None,
+    };
+    let snapshot = || Snapshot {
+        entries: vec![],
+        owner: Some(7),
+        pending: vec![],
+        last_sync: None,
+    };
+    app.desktop.receive(Event::LibraryLoaded(Ok(snapshot())));
+    app.desktop
+        .receive(Event::AccountRestored(Some(profile.clone())));
+    app.settle();
+    app.click(COMPLETED);
+    app.app().invoke_sync_list();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+    app.desktop.receive(Event::Synced(
+        Err(Failure::Unauthorized.into()),
+        Ok(snapshot()),
+        Some(profile.clone()),
+    ));
+    app.settle();
+    assert!(app.app().get_message().contains("expired"));
+    assert!(app.app().get_can_edit());
+    assert!(!app.app().get_can_add() && !app.app().get_can_sync());
+    app.click(ACCOUNT);
+    app.settle();
+    app.capture("reconnect");
+    app.click(SWITCH_ACCOUNT);
+    app.settle();
+    assert!(app.app().get_switching());
+    app.capture("renew");
+    app.type_text("123");
+    app.key(Key::Escape);
+    app.settle();
+    assert!(app.app().get_client_id().is_empty());
+    assert!(app.app().get_connected() && jobs.try_recv().is_err());
+    app.resize(PhysicalSize::new(480, 480));
+    app.settle();
+    app.capture("expired-narrow");
+    app.click((365., 36.));
+    app.settle();
+    assert_eq!(app.app().get_panel(), "account");
+    assert!(app.app().get_switching());
+    app.app().set_token("test-only".into());
+    app.app().invoke_connect_account();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Connect(_))));
+    assert!(app.app().get_token().is_empty());
+    app.desktop
+        .receive(Event::Connected(Err(Failure::Unauthorized.into())));
+    app.settle();
+    app.capture("rejected-narrow");
+    assert!(app.app().get_error().contains("token"));
+    assert_eq!(app.app().get_account_name(), "Evening Post");
+    app.app().set_token("test-only".into());
+    app.app().invoke_connect_account();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Connect(_))));
+    app.desktop.receive(Event::Connected(Ok(profile)));
+    app.key(Key::Escape);
+    app.settle();
+    assert!(app.app().get_can_sync() && app.app().get_can_add());
+    assert!(jobs.try_recv().is_err(), "sync stays manual");
+}
+
+#[test]
 fn account_privacy_is_available_before_and_after_connecting() {
     let (mut app, mut jobs) = OffscreenApp::starting();
     app.desktop.receive(Event::LibraryLoaded(Ok(Snapshot {

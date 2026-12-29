@@ -7,7 +7,7 @@ use crate::{
     editor::{self, Editor, Intent},
     library::{Library, next_episode},
     storage::{self, AppResult, Entry},
-    sync::Profile,
+    sync::{Failure, Profile},
     tab_index,
     worker::{Event, Job, Link, Snapshot},
 };
@@ -151,7 +151,9 @@ impl Session {
         let editable = can_edit(self.owner, self.user());
         app.set_connected(self.profile.is_some());
         app.set_can_edit(editable && !app.get_busy());
-        app.set_can_add(editable && self.user().is_some() && !app.get_busy());
+        app.set_can_add(
+            editable && self.user().is_some() && !app.get_busy() && !app.get_needs_reconnect(),
+        );
         app.set_sending(self.sending > 0);
         let name = self
             .profile
@@ -264,6 +266,7 @@ impl Session {
         if app.get_busy()
             || app.get_editing_id() != 0
             || self.sending > 0
+            || app.get_needs_reconnect()
             || self.profile.is_none()
             || !matches!(app.get_panel().as_str(), "" | "account")
         {
@@ -276,6 +279,28 @@ impl Session {
         }
     }
 
+    // Only call for the current account and active request. A rejected candidate
+    // token or a late search from another user must not invalidate this session.
+    fn request_failure<T>(&self, app: &App, result: &AppResult<T>) -> Option<Failure> {
+        let failure = *result.as_ref().err()?.downcast_ref::<Failure>()?;
+        if failure.requires_login() && app.get_connected() {
+            app.set_needs_reconnect(true);
+            self.permissions(app);
+            app.set_message(failure.to_string().into());
+        }
+        Some(failure)
+    }
+
+    fn library_failure<T>(&self, app: &App, result: &AppResult<T>) -> bool {
+        let Some(failure) = self.request_failure(app, result) else {
+            return false;
+        };
+        if !app.get_needs_reconnect() {
+            app.set_message(failure.to_string().into());
+        }
+        true
+    }
+
     pub fn receive(&mut self, windows: &Windows, event: Event) {
         let app = &windows.main();
         let find = &windows.find();
@@ -283,12 +308,13 @@ impl Session {
         match event {
             Event::LibraryLoaded(snapshot) => self.load_library(app, snapshot),
             Event::AccountRestored(profile) => self.restore_account(windows, profile),
-            Event::Status(status) => app.set_message(status.into()),
+            Event::Status(status) if !self.connecting => app.set_message(status.into()),
             Event::Connected(result) => {
                 self.connecting = false;
                 app.set_busy(false);
                 match result {
                     Ok(profile) => {
+                        app.set_needs_reconnect(false);
                         self.account(windows, Some(profile));
                         app.set_switching(false);
                         app.set_full(false);
@@ -296,12 +322,14 @@ impl Session {
                         app.set_message("Connected. Select Sync list to load your library.".into());
                         self.avatar(app);
                     }
-                    Err(_) => {
-                        app.set_error(
-                            "Could not connect. Check the token, network and credential store."
-                                .into(),
-                        );
-                        app.set_message("Connection failed".into());
+                    Err(error) => {
+                        // Rejecting a new token does not invalidate the current account.
+                        let message = match error.downcast_ref::<Failure>() {
+                            Some(Failure::Unauthorized) => "AniList rejected this token. Authorize again and paste the new token.".to_owned(),
+                            Some(failure) => failure.to_string(),
+                            None => "Could not connect. Check the token and credential store.".to_owned(),
+                        };
+                        app.set_error(message.into());
                     }
                 }
                 self.permissions(app);
@@ -309,21 +337,23 @@ impl Session {
             Event::Synced(result, snapshot, profile) => {
                 self.load_library(app, snapshot);
                 self.restore_account(windows, profile);
-                match result {
-                    Ok(_) => app.set_full(false),
-                    Err(error) => {
-                        let message = if error.to_string().starts_with("Dates conflict") {
-                            "Dates conflict. Correct the pending dates, then sync again."
-                        } else {
-                            "Sync failed. Check your connection or reconnect your account."
-                        };
-                        app.set_message(message.into());
+                if !self.library_failure(app, &result) {
+                    match result {
+                        Ok(_) => app.set_full(false),
+                        Err(error) if error.to_string().starts_with("Dates conflict") => app
+                            .set_message(
+                                "Dates conflict. Correct the pending dates, then sync again."
+                                    .into(),
+                            ),
+                        Err(_) => app
+                            .set_message("Sync failed. Your saved list is still available.".into()),
                     }
                 }
             }
             Event::Uploaded(edit, result) => {
                 self.sending -= 1;
                 self.permissions(app);
+                self.library_failure(app, &result);
                 // Only acknowledge the exact submission, even when a later click
                 // happens to restore identical values.
                 if let Some(edit) = edit.upgrade()
@@ -358,10 +388,18 @@ impl Session {
                     details::personal(&mut row, data);
                     app.set_selected(row);
                 }
-                self.fields(editor, id, result)
+                let failure = self.request_failure(app, &result);
+                self.fields(editor, id, result);
+                if let Some(failure) = failure {
+                    editor.set_error(failure.guidance().into());
+                }
             }
             Event::Results(ticket, result) if self.search_ticket == ticket => {
-                self.results(find, result)
+                let failure = self.request_failure(app, &result);
+                self.results(find, result);
+                if let Some(failure) = failure {
+                    find.set_error(failure.guidance().into());
+                }
             }
             Event::Cover(ticket, id, data) if self.search_ticket == ticket => {
                 self.catalog.cover(find, id, data)
@@ -582,13 +620,25 @@ impl Session {
         self.permissions(&main);
     }
 
+    fn mutation_failure<T>(
+        &self,
+        app: &App,
+        result: &AppResult<T>,
+        action: &str,
+    ) -> slint::SharedString {
+        let reason = self
+            .request_failure(app, result)
+            .map(|failure| format!(" {}", failure.guidance()))
+            .unwrap_or_default();
+        format!("Could not confirm {action}.{reason} Sync your list to check before trying again.")
+            .into()
+    }
+
     fn deleted(&mut self, windows: &Windows, id: i32, result: AppResult<()>) {
         let app = &windows.editor();
         self.set_mutation_busy(windows, app, false);
         if result.is_err() {
-            app.set_error(
-                "Could not confirm deletion. Sync your list to check before trying again.".into(),
-            );
+            app.set_error(self.mutation_failure(&windows.main(), &result, "deletion"));
             return;
         }
         self.library.entries.retain(|e| e.id != id);
@@ -670,7 +720,10 @@ impl Session {
         if matches!(self.backend, Backend::Live(_)) {
             let edit = Arc::new(edit);
             self.library.pending.insert(edit.id, edit.clone());
-            if self.user() == Some(owner) && self.send(app, Job::Upload(Arc::downgrade(&edit))) {
+            if !app.get_needs_reconnect()
+                && self.user() == Some(owner)
+                && self.send(app, Job::Upload(Arc::downgrade(&edit)))
+            {
                 self.sending += 1;
                 self.permissions(app);
             }
@@ -741,9 +794,10 @@ impl Session {
         self.update_catalog(app);
         match &self.backend {
             Backend::Live(_) => {
+                let user = self.user().filter(|_| !app.get_needs_reconnect());
                 if self.send(
                     app,
-                    Job::Search(self.search_ticket, self.user(), term, page as u32),
+                    Job::Search(self.search_ticket, user, term, page as u32),
                 ) {
                     app.set_searching(true);
                 }
@@ -842,10 +896,7 @@ impl Session {
         let app = &windows.find();
         self.set_mutation_busy(windows, app, false);
         let Ok(entry) = result else {
-            app.set_error(
-                "Could not confirm the addition. Sync your list to check before trying again."
-                    .into(),
-            );
+            app.set_error(self.mutation_failure(&windows.main(), &result, "addition"));
             return;
         };
         self.library.entries.push(Rc::new(entry));
@@ -1127,6 +1178,70 @@ mod tests {
         assert!(!app.get_sending());
         assert_eq!(app.get_pending(), 1);
         assert!(Arc::ptr_eq(&state.library.pending[&10], &latest));
+    }
+
+    #[test]
+    fn rejected_upload_keeps_the_edit_for_its_verified_owner() {
+        crate::headless::setup_controller_test();
+        let windows = Windows::new().unwrap();
+        let app = windows.main();
+        let (send, mut jobs) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = Session::live(send);
+        state.init(&app);
+        state.receive(&windows, Event::LibraryLoaded(Ok(snapshot(40))));
+        state.receive(&windows, Event::AccountRestored(Some(profile(7))));
+        let edit = Arc::new(Edit {
+            id: 10,
+            user_id: 7,
+            progress: 1,
+            patch: None,
+        });
+        state.library.pending.insert(10, edit.clone());
+        state.sending = 1;
+        state.library.refresh(&app);
+        state.receive(
+            &windows,
+            Event::Uploaded(Arc::downgrade(&edit), Err(Failure::Unauthorized.into())),
+        );
+        assert!(app.get_needs_reconnect() && app.get_can_edit());
+        assert_eq!(app.get_pending(), 1);
+        state.sync(&app);
+        assert!(jobs.try_recv().is_err());
+        state.receive(&windows, Event::Connected(Ok(profile(8))));
+        assert!(!app.get_can_edit() && !app.get_can_add());
+        assert_eq!(app.get_library_notice(), "Saved locally · 1 pending.");
+        state.receive(&windows, Event::Connected(Ok(profile(7))));
+        assert!(app.get_can_sync() && app.get_can_edit());
+        assert!(app.get_library_notice().contains("Sync list to retry"));
+        assert!(jobs.try_recv().is_err());
+    }
+
+    #[test]
+    fn catalog_access_failure_offers_reconnection_without_discarding_the_library() {
+        let (ui, desktop, mut jobs) = session();
+        let main = ui.global::<App>();
+        main.invoke_open("catalog".into(), 0);
+        let find = desktop.child(View::Find).unwrap();
+        let search = find.global::<App>();
+        search.set_catalog_query("Night".into());
+        search.invoke_search_catalog();
+        let Job::Search(ticket, Some(7), _, 1) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        let previous = main.get_message();
+        desktop.receive(Event::Results(ticket, Err(Failure::Timeout.into())));
+        assert!(search.get_error().contains("timed out"));
+        assert_eq!(main.get_message(), previous);
+        search.invoke_search_catalog();
+        let Job::Search(ticket, Some(7), _, 1) = jobs.try_recv().unwrap() else {
+            panic!()
+        };
+        desktop.receive(Event::Results(ticket, Err(Failure::Unauthorized.into())));
+        assert!(search.get_error().contains("Reconnect"));
+        assert!(main.get_needs_reconnect() && main.get_can_edit());
+        assert!(!main.get_can_add());
+        search.invoke_search_catalog();
+        assert!(matches!(jobs.try_recv(), Ok(Job::Search(_, None, _, 1))));
     }
 
     #[test]

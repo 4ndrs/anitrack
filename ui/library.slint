@@ -48,10 +48,17 @@ component Header inherits Rectangle {
     sync := Action {
         // Leave room for the window's close button.
         x: parent.width - root.inset - 32px - root.gap - self.width;
-        label: "Sync list";
+        label: App.needs-reconnect ? "Reconnect" : "Sync list";
         primary: true;
-        enabled: App.can-sync;
-        clicked => { App.sync-list(); }
+        enabled: App.needs-reconnect ? App.panel == "" && !App.busy && !App.sending && App.editing-id == 0 : App.can-sync;
+        clicked => {
+            if App.needs-reconnect {
+                App.open("account", 0);
+                App.switching = App.connected;
+            } else {
+                App.sync-list();
+            }
+        }
     }
 }
 

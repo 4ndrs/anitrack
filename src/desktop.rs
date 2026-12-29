@@ -270,6 +270,7 @@ impl Desktop {
             if !main.get_busy() {
                 app.set_can_edit(main.get_can_edit());
                 app.set_can_add(main.get_can_add());
+                app.set_needs_reconnect(main.get_needs_reconnect());
             }
             if app.get_panel().is_empty() && window.window().is_visible() {
                 let _ = window.hide();
