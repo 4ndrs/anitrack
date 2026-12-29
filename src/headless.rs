@@ -13,7 +13,7 @@ use slint::{
 };
 
 use crate::desktop::{Desktop, View};
-use crate::worker::{Event, Job, Snapshot};
+use crate::worker::{Event, Job, Link, Snapshot};
 use crate::{App, AppWindow, PanelWindow, create_with_fixtures, fixtures};
 
 const DESKTOP: PhysicalSize = PhysicalSize::new(1280, 800);
@@ -43,6 +43,7 @@ const FIND: (f32, f32) = (1160., 135.);
 const ACCOUNT: (f32, f32) = (1062., 36.);
 const REFRESH_DETAILS: (f32, f32) = (40., 348.);
 const SWITCH_ACCOUNT: (f32, f32) = (210., 225.);
+const PRIVACY_AT_MIN_SIZE: (f32, f32) = (380., 453.);
 // Child window targets use the sizes selected in OffscreenApp::panel.
 const EDITOR_STATUS: (f32, f32) = (100., 217.);
 const EDITOR_NOTES: (f32, f32) = (100., 435.);
@@ -1308,8 +1309,55 @@ fn numeric_fields_reject_mixed_paste_and_keep_one_decimal_for_scores() {
 }
 
 #[test]
+fn account_privacy_is_available_before_and_after_connecting() {
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    app.desktop.receive(Event::LibraryLoaded(Ok(Snapshot {
+        entries: vec![],
+        owner: None,
+        pending: vec![],
+        last_sync: None,
+    })));
+    app.desktop.receive(Event::AccountRestored(None));
+    app.settle();
+    app.click(COMPLETED);
+    app.click(ACCOUNT);
+    app.settle();
+    app.capture("authorize");
+    app.resize(PhysicalSize::new(480, 480));
+    app.key(Key::Tab); // Authorize in browser
+    app.key(Key::Tab); // Access token
+    app.key(Key::Tab); // Privacy policy (Connect is disabled)
+    app.settle();
+    app.capture("privacy-narrow");
+    app.key(Key::Space);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Browser(Link::Privacy))));
+    app.click(PRIVACY_AT_MIN_SIZE);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Browser(Link::Privacy))));
+
+    app.desktop
+        .receive(Event::Connected(Ok(crate::sync::Profile {
+            id: Some(7),
+            name: Some("Evening Post".into()),
+            avatar_url: None,
+        })));
+    app.settle();
+    app.key(Key::Tab); // Refresh all anime details
+    app.key(Key::Tab); // Privacy policy
+    app.key(Key::Return);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Browser(Link::Privacy))));
+    app.click(SWITCH_ACCOUNT);
+    app.settle();
+    assert!(app.app().get_switching());
+    app.click(PRIVACY_AT_MIN_SIZE);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Browser(Link::Privacy))));
+    app.desktop.receive(Event::BrowserFailed(Link::Privacy));
+    assert_eq!(app.app().get_error(), "Could not open your browser.");
+}
+
+#[test]
 fn account_options_and_cancellation() {
-    let mut app = OffscreenApp::new();
+    let mut app = OffscreenApp::build(|| create_with_fixtures(vec![]));
+    app.app().set_message("Not synced yet".into());
     app.click(COMPLETED);
     app.click(ACCOUNT);
     app.settle();

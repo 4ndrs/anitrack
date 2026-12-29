@@ -143,6 +143,11 @@ impl Desktop {
                 s.send(&w.main(), Job::Browser(Link::Developer));
             }
         });
+        change!(main, on_privacy_policy, |s, w| {
+            if w.main().get_panel() == "account" {
+                s.send(&w.main(), Job::Browser(Link::Privacy));
+            }
+        });
 
         change!(find, on_close, |s, w| {
             s.close(&w.find(), Intent::Close);

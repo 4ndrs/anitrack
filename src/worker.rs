@@ -34,6 +34,7 @@ impl Snapshot {
 
 pub enum Link {
     Developer,
+    Privacy,
     Authorize(String),
     Anime(i32),
 }
@@ -171,6 +172,7 @@ async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
             }
             Job::Browser(link) => {
                 let url = match &link {
+                    Link::Privacy => "https://anitrack.4ndrs.dev/privacy".to_owned(),
                     Link::Developer => "https://anilist.co/settings/developer".to_owned(),
                     Link::Authorize(id) => format!(
                         "https://anilist.co/api/v2/oauth/authorize?client_id={id}&response_type=token"

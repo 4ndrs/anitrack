@@ -176,7 +176,7 @@ export component Account inherits Rectangle {
     private property <bool> active: App.panel == "account" && !App.busy && !App.sending;
     Page {
         y: 0px;
-        height: parent.height - 54px;
+        height: footer.y;
         extent: body.height + 56px;
         body := VerticalLayout {
             y: 28px;
@@ -192,5 +192,22 @@ export component Account inherits Rectangle {
             }
         }
     }
-    Text { x: 28px; y: parent.height - 35px; font-size: 13px; color: #91a8bd; text: App.version; }
+    footer := Rectangle {
+        y: parent.height - self.height;
+        height: 54px;
+        Text { x: 28px; font-size: 13px; color: #91a8bd; text: App.version; }
+        Press {
+            x: parent.width - self.width - 28px;
+            width: caption.preferred-width;
+            height: 36px;
+            label: "Privacy policy";
+            enabled: root.active && !App.demo;
+            clicked => { App.privacy-policy(); }
+            caption := Text {
+                text: parent.label + " ↗";
+                font-size: 14px;
+                color: !parent.enabled ? #91a8bd : parent.hovered ? #a8dfff : #7acfff;
+            }
+        }
+    }
 }
