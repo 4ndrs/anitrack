@@ -1309,6 +1309,113 @@ fn numeric_fields_reject_mixed_paste_and_keep_one_decimal_for_scores() {
 }
 
 #[test]
+fn saved_profiles_switch_offline_and_confirm_removal() {
+    use crate::{
+        storage::{LocalData, SavedProfile},
+        worker::LocalAction,
+    };
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    let saved = |id, name: &str, titles, pending| SavedProfile {
+        user_id: id,
+        name: Some(name.into()),
+        titles,
+        pending,
+        last_sync: (titles > 0).then(|| "yesterday".into()),
+    };
+    let profiles = || {
+        Event::Profiles(vec![
+            saved(7, "Evening Post", 0, 0),
+            saved(8, "Summer Letters", 24, 2),
+        ])
+    };
+    let fresh = || Snapshot {
+        owner: Some(7),
+        entries: vec![],
+        pending: vec![],
+        last_sync: None,
+    };
+    app.desktop.receive(Event::LibraryLoaded(Ok(fresh())));
+    app.desktop.receive(profiles());
+    app.desktop
+        .receive(Event::AccountRestored(Some(crate::sync::Profile {
+            id: Some(7),
+            name: Some("Evening Post".into()),
+            avatar_url: None,
+        })));
+    app.settle();
+    assert!(app.app().get_empty_hint().contains("Sync list"));
+    app.click(COMPLETED);
+    app.app().invoke_open("account".into(), 0);
+    app.settle();
+    app.capture("profiles");
+    app.resize(PhysicalSize::new(480, 480));
+    app.settle();
+    app.capture("profiles-narrow");
+    app.resize(DESKTOP);
+    app.settle();
+    app.app().set_query("old filter".into());
+    app.click((388., 336.));
+    assert!(matches!(jobs.try_recv(), Ok(Job::Switch(8))));
+    app.app().invoke_switch_profile(0);
+    assert!(jobs.try_recv().is_err());
+    let mut list = cached_list();
+    list.owner = Some(8);
+    app.desktop.receive(Event::LibraryLoaded(Ok(list)));
+    app.desktop.receive(profiles());
+    app.desktop.receive(Event::AccountRestored(None));
+    app.settle();
+    assert_eq!(app.app().get_account_name(), "Summer Letters");
+    assert!(app.app().get_query().is_empty() && app.app().get_rows().row_count() > 0);
+    assert!(app.app().get_can_edit() && !app.app().get_can_sync());
+    assert!(jobs.try_recv().is_err(), "switching never syncs");
+    app.app().invoke_remove_profile();
+    assert!(matches!(
+        jobs.try_recv(),
+        Ok(Job::Inspect(LocalAction::Remove))
+    ));
+    let data = LocalData {
+        edits: 2,
+        accounts: 1,
+    };
+    app.desktop
+        .receive(Event::Inspected(LocalAction::Remove, Ok(data)));
+    let prompt = app.panel(View::Prompt);
+    app.capture_panel(&prompt, "remove-profile");
+    prompt.key(Key::Escape);
+    assert!(jobs.try_recv().is_err());
+    app.app().invoke_remove_profile();
+    assert!(matches!(
+        jobs.try_recv(),
+        Ok(Job::Inspect(LocalAction::Remove))
+    ));
+    app.desktop
+        .receive(Event::Inspected(LocalAction::Remove, Ok(data)));
+    app.panel(View::Prompt).global::<App>().invoke_answer(true);
+    assert!(
+        matches!(jobs.try_recv(), Ok(Job::ApplyLocal(LocalAction::Remove, seen)) if seen == data)
+    );
+    app.desktop.receive(Event::AccountRestored(None));
+    app.desktop.receive(Event::LocalResult(
+        LocalAction::Remove,
+        Err("private error".into()),
+    ));
+    assert!(app.app().get_error().contains("removing"));
+    assert!(app.app().get_can_edit() && !app.app().get_connected());
+    app.app().invoke_switch_profile(0);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Switch(7))));
+    app.desktop.receive(Event::SwitchFailed);
+    assert!(!app.app().get_busy() && app.app().get_can_edit());
+    assert_eq!(app.app().get_account_name(), "Summer Letters");
+    app.app().invoke_switch_profile(0);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Switch(7))));
+    app.desktop.receive(Event::LibraryLoaded(Ok(fresh())));
+    app.desktop.receive(profiles());
+    app.desktop.receive(Event::AccountRestored(None));
+    assert_eq!(app.app().get_rows().row_count(), 0);
+    assert_eq!(app.app().get_account_name(), "Evening Post");
+}
+
+#[test]
 fn local_removal_requires_confirmation_and_preserves_the_other_choice() {
     use crate::{storage::LocalData, worker::LocalAction};
     let (mut app, mut jobs) = OffscreenApp::starting();
@@ -1327,6 +1434,14 @@ fn local_removal_requires_confirmation_and_preserves_the_other_choice() {
         pending: vec![],
         last_sync: None,
     })));
+    app.desktop
+        .receive(Event::Profiles(vec![crate::storage::SavedProfile {
+            user_id: 7,
+            name: profile.name.clone(),
+            titles: 0,
+            pending: 0,
+            last_sync: None,
+        }]));
     app.desktop.receive(Event::AccountRestored(Some(profile)));
     app.settle();
     app.click(COMPLETED);
@@ -1345,15 +1460,20 @@ fn local_removal_requires_confirmation_and_preserves_the_other_choice() {
         jobs.try_recv(),
         Ok(Job::Inspect(LocalAction::Disconnect))
     ));
-    app.desktop
-        .receive(Event::Inspected(LocalAction::Disconnect, Ok(data)));
+    app.desktop.receive(Event::Inspected(
+        LocalAction::Disconnect,
+        Ok(LocalData {
+            edits: 1,
+            accounts: 1,
+        }),
+    ));
     let prompt = app.panel(View::Prompt);
     app.capture_panel(&prompt, "disconnect");
     assert!(
         prompt
             .global::<App>()
             .get_confirm_message()
-            .contains("3 pending edits")
+            .contains("1 pending edit")
     );
     prompt.key(Key::Escape);
     assert!(jobs.try_recv().is_err() && app.app().get_connected());
@@ -1384,7 +1504,9 @@ fn local_removal_requires_confirmation_and_preserves_the_other_choice() {
             },
         ));
         assert!(app.app().get_connected() && !app.app().get_busy());
-        assert_eq!(app.app().get_can_edit(), !success);
+        assert!(app.app().get_has_profile() && app.app().get_can_edit());
+        assert_eq!(app.app().get_pending(), 0);
+        assert_eq!(app.app().get_title_count(), 0);
         assert_eq!(app.app().get_error().is_empty(), success);
         assert!(!app.app().get_error().contains("private"));
     }
@@ -1449,6 +1571,7 @@ fn expired_access_allows_reconnecting_or_canceling() {
     assert!(app.app().get_message().contains("expired"));
     assert!(app.app().get_can_edit());
     assert!(!app.app().get_can_add() && !app.app().get_can_sync());
+    app.app().set_has_profile(true);
     app.click(ACCOUNT);
     app.settle();
     app.capture("reconnect");
@@ -1546,6 +1669,7 @@ fn account_options_and_cancellation() {
     let mut app = OffscreenApp::build(|| create_with_fixtures(vec![]));
     app.app().set_message("Not synced yet".into());
     app.click(COMPLETED);
+    app.app().set_has_profile(true);
     app.click(ACCOUNT);
     app.settle();
     assert_eq!(app.app().get_panel(), "account");
@@ -1568,6 +1692,7 @@ fn account_options_and_cancellation() {
     app.settle();
     assert!(app.app().get_panel().is_empty());
     assert!(app.app().get_connected());
+    app.app().set_has_profile(false);
     app.app().set_connected(false);
     app.app().set_message(Default::default());
     app.click(ACCOUNT);

@@ -27,7 +27,18 @@ export struct Anime {
 
 export enum LibraryState { loading, ready, failed }
 
+export struct ProfileRow {
+    name: string,
+    summary: string,
+}
+
 export global App {
+    in-out property <[ProfileRow]> other-profiles;
+    in-out property <bool> has-profile;
+    in-out property <bool> first-sync;
+    in-out property <int> title-count;
+    callback switch-profile(int);
+    callback remove-profile();
     in-out property <LibraryState> library-state;
     out property <bool> library-ready: self.library-state == LibraryState.ready;
     out property <string> empty-title: self.library-state == LibraryState.failed
@@ -37,6 +48,7 @@ export global App {
         ? "Check local storage, then reopen AniTrack."
         : self.empty-title == "" || self.restoring-account ? ""
         : !self.connected ? "Connect your AniList account and sync your list."
+        : self.first-sync && self.title-count == 0 ? "Select Sync list to download this profile’s library."
         : "Try a different search or status.";
     in-out property <bool> needs-reconnect;
     out property <bool> can-sync: !self.demo && self.connected && !self.needs-reconnect && self.editing-id == 0

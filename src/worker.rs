@@ -11,26 +11,7 @@ use tokio::{
     time::Instant,
 };
 
-pub struct Snapshot {
-    pub entries: Vec<Entry>,
-    pub owner: Option<i64>,
-    pub pending: Vec<Edit>,
-    pub last_sync: Option<String>,
-}
-
-impl Snapshot {
-    fn load() -> AppResult<Self> {
-        let entries = storage::load()?;
-        let owner = storage::library_owner();
-        let pending = owner.map(storage::pending).transpose()?.unwrap_or_default();
-        Ok(Self {
-            entries,
-            owner,
-            pending,
-            last_sync: storage::last_sync(),
-        })
-    }
-}
+pub use storage::Snapshot;
 
 pub enum Link {
     Developer,
@@ -42,10 +23,12 @@ pub enum Link {
 #[derive(Clone, Copy, PartialEq)]
 pub enum LocalAction {
     Disconnect,
+    Remove,
     Clear,
 }
 
 pub enum Job {
+    Switch(i64),
     Inspect(LocalAction),
     ApplyLocal(LocalAction, LocalData),
     Connect(String),
@@ -60,6 +43,8 @@ pub enum Job {
 }
 
 pub enum Event {
+    Profiles(Vec<storage::SavedProfile>),
+    SwitchFailed,
     Inspected(LocalAction, AppResult<LocalData>),
     LocalResult(LocalAction, AppResult<()>),
     WindowSize(Option<(u32, u32)>),
@@ -92,16 +77,36 @@ pub fn start() -> AppResult<(UnboundedSender<Job>, UnboundedReceiver<Event>)> {
     Ok((send, receive))
 }
 
+fn send_profiles(events: &UnboundedSender<Event>) {
+    if let Ok(profiles) = storage::profiles() {
+        let _ = events.send(Event::Profiles(profiles));
+    }
+}
+
 fn restore_session(
     events: &UnboundedSender<Event>,
-    saved_profile: impl FnOnce() -> Option<Profile>,
-) -> AppResult<()> {
-    // Opening SQLite can run migrations. Restore the window first, then let
-    // the user browse the cache even if the credential store needs unlocking.
+    discover: impl FnOnce() -> AppResult<()>,
+) -> AppResult<Option<i64>> {
+    // Restore the cache before the OS can ask to unlock credentials.
     events.send(Event::WindowSize(storage::window_size()))?;
-    events.send(Event::LibraryLoaded(Snapshot::load()))?;
-    events.send(Event::AccountRestored(saved_profile()))?;
-    Ok(())
+    let snapshot = Snapshot::load();
+    let mut active = snapshot.as_ref().ok().and_then(|s| s.owner);
+    events.send(Event::LibraryLoaded(snapshot))?;
+    if discover().is_ok() && active.is_none() && storage::library_owner().is_some() {
+        let library = Snapshot::load()?;
+        active = library.owner;
+        events.send(Event::LibraryLoaded(Ok(library)))?;
+    }
+    send_profiles(events);
+    events.send(Event::AccountRestored(sync::saved_profile(active)))?;
+    Ok(active)
+}
+
+fn switch(events: &UnboundedSender<Event>, active: &mut Option<i64>, library: Snapshot) -> Event {
+    *active = library.owner;
+    let _ = events.send(Event::LibraryLoaded(Ok(library)));
+    send_profiles(events);
+    Event::AccountRestored(sync::saved_profile(*active))
 }
 
 #[test]
@@ -110,16 +115,17 @@ fn startup_delivers_the_cache_before_reading_credentials() {
     restore_session(&events, || {
         assert!(matches!(inbox.try_recv(), Ok(Event::WindowSize(None))));
         assert!(matches!(inbox.try_recv(), Ok(Event::LibraryLoaded(Ok(_)))));
-        None
+        Ok(())
     })
     .unwrap();
+    assert!(matches!(inbox.try_recv(), Ok(Event::Profiles(_))));
     assert!(matches!(inbox.try_recv(), Ok(Event::AccountRestored(None))));
 }
 
 async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
-    if restore_session(&events, sync::saved_profile).is_err() {
+    let Ok(mut active) = restore_session(&events, sync::discover_login) else {
         return;
-    }
+    };
     let mut next = Instant::now();
     let report = |s| {
         let _ = events.send(Event::Status(s));
@@ -131,19 +137,74 @@ async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
             break;
         }
         let event = match job {
-            Job::Inspect(action) => Event::Inspected(action, storage::local_data()),
-            Job::ApplyLocal(action, confirmed) => {
-                let result = match action {
-                    LocalAction::Disconnect => sync::disconnect(),
-                    LocalAction::Clear => storage::clear_local(confirmed),
+            Job::Switch(id) => match Snapshot::switch(id) {
+                Ok(library) => switch(&events, &mut active, library),
+                Err(_) => Event::SwitchFailed,
+            },
+            Job::Inspect(action) => {
+                let data = match (action, active) {
+                    (LocalAction::Clear, _) => storage::local_data(),
+                    (_, Some(id)) => storage::profile_data(id),
+                    _ => Err("Missing profile".into()),
                 };
+                Event::Inspected(action, data)
+            }
+            Job::ApplyLocal(action, confirmed) => {
+                let result = match (action, active) {
+                    (LocalAction::Clear, _) => storage::clear_local(confirmed),
+                    (LocalAction::Disconnect, Some(id)) => sync::disconnect(id),
+                    (LocalAction::Remove, Some(id)) => {
+                        let result = storage::profile_data(id).and_then(|now| {
+                            if confirmed != now {
+                                return Err("Pending edits changed".into());
+                            }
+                            sync::disconnect(id)?;
+                            storage::remove_profile(id, confirmed)
+                        });
+                        match result {
+                            Ok(library) => {
+                                let restored = switch(&events, &mut active, library);
+                                let _ = events.send(restored);
+                                Ok(())
+                            }
+                            Err(e) => {
+                                // The credential may be gone even if SQLite rolled back.
+                                let _ = events
+                                    .send(Event::AccountRestored(sync::saved_profile(active)));
+                                Err(e)
+                            }
+                        }
+                    }
+                    _ => Err("Missing profile".into()),
+                };
+                send_profiles(&events);
                 Event::LocalResult(action, result)
             }
-            Job::Connect(token) => Event::Connected(sync::connect(&token, report).await),
+            Job::Connect(token) => {
+                let result = sync::connect(&token, report)
+                    .await
+                    .and_then(|(profile, library)| {
+                        active = library.owner;
+                        events.send(Event::LibraryLoaded(Ok(library)))?;
+                        send_profiles(&events);
+                        Ok(profile)
+                    });
+                Event::Connected(result)
+            }
             Job::Sync(full) => {
-                let result = sync::refresh(full, report).await;
+                let result = match active {
+                    Some(user) if storage::library_owner() == Some(user) => {
+                        sync::refresh(user, full, report).await
+                    }
+                    _ => Err("Profile changed".into()),
+                };
                 // A failed refresh may still acknowledge individual pending edits.
-                Event::Synced(result, Snapshot::load(), sync::saved_profile())
+                let snapshot = Snapshot::load();
+                if let Ok(library) = &snapshot {
+                    active = library.owner;
+                }
+                send_profiles(&events);
+                Event::Synced(result, snapshot, sync::saved_profile(active))
             }
             Job::Upload(edit) => {
                 let result = upload(&edit, &mut next).await;

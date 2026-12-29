@@ -104,7 +104,7 @@ struct Account {
 
 impl Account {
     fn decode(secret: String) -> Self {
-        // Older versions and freshly connected accounts store just the token.
+        // Older versions could store just the token.
         serde_json::from_str(&secret).unwrap_or(Self {
             token: secret,
             user_id: None,
@@ -114,12 +114,72 @@ impl Account {
     }
 }
 
-fn credentials() -> AppResult<keyring::Entry> {
-    Ok(keyring::Entry::new("anitrack", "anilist")?)
+fn slot_name(user: i64, legacy: Option<i64>) -> String {
+    if legacy == Some(user) {
+        "anilist".into()
+    } else {
+        format!("anilist-{user}")
+    }
 }
 
-pub fn disconnect() -> AppResult<()> {
-    remove_login(&credentials()?)
+fn credentials(user: i64) -> AppResult<keyring::Entry> {
+    Ok(keyring::Entry::new(
+        "anitrack",
+        &slot_name(user, storage::legacy_slot()?),
+    )?)
+}
+
+pub fn discover_login() -> AppResult<()> {
+    if storage::legacy_slot()?.is_none() {
+        let entry = keyring::Entry::new("anitrack", "anilist")?;
+        match entry.get_password() {
+            Ok(raw) => {
+                let account = Account::decode(raw);
+                storage::adopt_login(
+                    account.user_id.unwrap_or(storage::UNVERIFIED),
+                    account.username.as_deref(),
+                )?;
+            }
+            Err(keyring::Error::NoEntry) => storage::adopt_login(0, None)?,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+pub fn disconnect(user: i64) -> AppResult<()> {
+    if user == 0 {
+        return Ok(());
+    }
+    discover_login()?;
+    let entry = credentials(user)?;
+    match entry.get_password() {
+        Ok(raw) => {
+            checked_account(user, raw)?;
+        }
+        Err(keyring::Error::NoEntry) => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    remove_login(&entry)
+}
+
+fn checked_account(user: i64, raw: String) -> AppResult<Account> {
+    let account = Account::decode(raw);
+    if account.user_id.unwrap_or(storage::UNVERIFIED) != user {
+        return Err(Failure::WrongAccount.into());
+    }
+    Ok(account)
+}
+
+#[test]
+fn login_slots_are_distinct_and_never_accept_a_different_owner() {
+    assert_eq!(slot_name(7, Some(7)), "anilist");
+    assert_ne!(slot_name(7, Some(7)), slot_name(8, Some(7)));
+    assert_ne!(slot_name(7, None), slot_name(8, None));
+    let raw = json!({"user_id":7,"token":""}).to_string();
+    assert!(checked_account(7, raw.clone()).is_ok());
+    assert!(checked_account(8, raw).is_err());
+    assert!(checked_account(7, String::new()).is_err());
 }
 
 fn remove_login(entry: &keyring::Entry) -> AppResult<()> {
@@ -153,8 +213,9 @@ pub struct Profile {
     pub id: Option<i64>,
 }
 
-pub fn saved_profile() -> Option<Profile> {
-    let account = Account::decode(credentials().ok()?.get_password().ok()?);
+pub fn saved_profile(owner: Option<i64>) -> Option<Profile> {
+    let user = owner.filter(|u| *u != 0)?;
+    let account = checked_account(user, credentials(user).ok()?.get_password().ok()?).ok()?;
     Some(Profile {
         name: account.username,
         avatar_url: account.avatar_url,
@@ -179,7 +240,10 @@ async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
     Ok(owner)
 }
 
-pub async fn connect(token: &str, mut report: impl FnMut(String)) -> AppResult<Profile> {
+pub async fn connect(
+    token: &str,
+    mut report: impl FnMut(String),
+) -> AppResult<(Profile, storage::Snapshot)> {
     let token = token.trim();
     if token.is_empty() || token.starts_with('{') {
         return Err("Please paste an access token".into());
@@ -195,30 +259,37 @@ pub async fn connect(token: &str, mut report: impl FnMut(String)) -> AppResult<P
         next: Instant::now(),
         report: &mut report,
     };
-    verify_and_save(&mut api, |secret| {
-        credentials()?.set_password(secret)?;
-        Ok(())
+    verify_and_save(&mut api, |id, name, secret| {
+        discover_login()?;
+        let key = credentials(id)?;
+        storage::connect_profile(id, name, || {
+            key.set_password(secret)?;
+            Ok(())
+        })
     })
     .await
 }
 
-async fn verify_and_save(
+async fn verify_and_save<T>(
     api: &mut Api<'_>,
-    save: impl FnOnce(&str) -> AppResult<()>,
-) -> AppResult<Profile> {
+    save: impl FnOnce(i64, &str, &str) -> AppResult<T>,
+) -> AppResult<(Profile, T)> {
     let owner = viewer(api).await?;
     let account = Account {
         token: api.token.into(),
         user_id: Some(owner.id),
-        username: Some(owner.name),
+        username: Some(owner.name.clone()),
         avatar_url: owner.avatar.and_then(|a| a.medium),
     };
-    save(&serde_json::to_string(&account)?)?;
-    Ok(Profile {
-        name: account.username,
-        avatar_url: account.avatar_url,
-        id: account.user_id,
-    })
+    let saved = save(owner.id, &owner.name, &serde_json::to_string(&account)?)?;
+    Ok((
+        Profile {
+            name: account.username,
+            avatar_url: account.avatar_url,
+            id: account.user_id,
+        },
+        saved,
+    ))
 }
 
 fn header(headers: &HeaderMap, name: &str) -> Option<u64> {
@@ -317,10 +388,7 @@ impl Api<'_> {
 const EDIT_FIELDS: &str = "notes repeat scoreRaw: score(format: POINT_100) startedAt { year month day } completedAt { year month day }";
 
 async fn account_request(user: i64, label: &str, body: Value) -> AppResult<Value> {
-    let account = Account::decode(credentials()?.get_password()?);
-    if account.user_id != Some(user) {
-        return Err("Sync the correct account first".into());
-    }
+    let account = checked_account(user, credentials(user)?.get_password()?)?;
     let client = Client::builder()
         .user_agent("anitrack/0.1")
         .timeout(Duration::from_secs(20))
@@ -422,7 +490,7 @@ pub async fn add_anime(user: i64, media: Value, status: &str) -> AppResult<Entry
                 .flatten();
         if entry.cover_data.is_some() {
             // A missing cover is retried by the next sync, independent of the add.
-            if let Err(e) = storage::save_covers(std::slice::from_ref(&entry)) {
+            if let Err(e) = storage::save_covers(user, std::slice::from_ref(&entry)) {
                 eprintln!("[sync] Could not cache cover: {e}");
             }
         }
@@ -431,7 +499,7 @@ pub async fn add_anime(user: i64, media: Value, status: &str) -> AppResult<Entry
 }
 
 pub async fn editor_data(user: i64, id: i32) -> AppResult<Value> {
-    if let Some(data) = storage::editor_data(id)? {
+    if let Some(data) = storage::editor_data(user, id)? {
         return Ok(serde_json::from_str(&data)?);
     }
     // Libraries synced before the editor was added have no personal fields yet.
@@ -449,7 +517,7 @@ pub async fn editor_data(user: i64, id: i32) -> AppResult<Value> {
     data.as_object_mut()
         .ok_or("Missing list entry")?
         .remove("userId");
-    storage::cache_fields(id, &data.to_string())?;
+    storage::cache_fields(user, id, &data.to_string())?;
     Ok(data)
 }
 
@@ -516,10 +584,7 @@ pub async fn send_edit(
     edit: &storage::Edit,
     next: &mut Instant,
 ) -> AppResult<Option<storage::ProgressResult>> {
-    let account = Account::decode(credentials()?.get_password()?);
-    if account.user_id != Some(edit.user_id) {
-        return Err("Sync the correct account first".into());
-    }
+    let account = checked_account(edit.user_id, credentials(edit.user_id)?.get_password()?)?;
     let client = Client::builder()
         .user_agent("anitrack/0.1")
         .timeout(Duration::from_secs(12))
@@ -601,10 +666,10 @@ async fn retry_edits(
     Ok(())
 }
 
-pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bool> {
-    let key = credentials()?;
+pub async fn refresh(user: i64, full: bool, mut report: impl FnMut(String)) -> AppResult<bool> {
+    let key = credentials(user)?;
     let original = key.get_password()?;
-    let account = Account::decode(original.clone());
+    let account = checked_account(user, original.clone())?;
     let client = Client::builder()
         .user_agent("anitrack/0.1")
         .timeout(Duration::from_secs(30))
@@ -624,17 +689,33 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
     };
     let (mut records, owner) = fetch_index(&mut api, user_id).await?;
     let avatar_url = owner.avatar.and_then(|a| a.medium);
-    // Backfill older credentials and pick up renames without another API request.
-    if (account.username.as_ref() != Some(&owner.name) || account.avatar_url != avatar_url)
-        && key.get_password().ok().as_ref() == Some(&original)
-    {
-        let updated = Account {
-            token: account.token.clone(),
-            user_id: Some(user_id),
-            username: Some(owner.name),
-            avatar_url,
-        };
-        if key.set_password(&serde_json::to_string(&updated)?).is_err() {
+    let updated = Account {
+        token: account.token.clone(),
+        user_id: Some(user_id),
+        username: Some(owner.name.clone()),
+        avatar_url,
+    };
+    if account.user_id.is_none() {
+        // A bare legacy token has no trusted ID until the viewer is verified.
+        if storage::legacy_slot()? != Some(storage::UNVERIFIED)
+            || key.get_password()? != original
+            || !matches!(
+                credentials(user_id)?.get_password(),
+                Err(keyring::Error::NoEntry)
+            )
+        {
+            return Err(Failure::WrongAccount.into());
+        }
+        storage::resolve_legacy(user_id, &owner.name, || {
+            key.set_password(&serde_json::to_string(&updated)?)?;
+            Ok(())
+        })?;
+    } else {
+        storage::register(user_id, Some(&owner.name))?;
+        if (account.username != updated.username || account.avatar_url != updated.avatar_url)
+            && key.get_password().ok().as_ref() == Some(&original)
+            && key.set_password(&serde_json::to_string(&updated)?).is_err()
+        {
             eprintln!("[sync] Could not update cached profile");
         }
     }
@@ -653,7 +734,7 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
         },
     )
     .await?;
-    let (mut changes, needed) = plan(records, storage::states()?, full);
+    let (mut changes, needed) = plan(records, storage::states(user_id)?, full);
     changes.details = fetch_details(&mut api, &needed).await?;
     let count = changes.details.len() + changes.updated.len() + changes.removed.len();
     eprintln!(
@@ -663,11 +744,11 @@ pub async fn refresh(full: bool, mut report: impl FnMut(String)) -> AppResult<bo
         changes.removed.len()
     );
     storage::apply(user_id, &changes)?;
-    let mut missing = storage::missing_covers()?;
+    let mut missing = storage::missing_covers(user_id)?;
     if !missing.is_empty() {
         report(format!("Fetching {} missing covers…", missing.len()));
         if fetch_covers(&client, &mut missing).await > 0 {
-            storage::save_covers(&missing)?;
+            storage::save_covers(user_id, &missing)?;
             return Ok(true);
         }
     }
@@ -1236,7 +1317,7 @@ pub(crate) mod tests {
                         next: Instant::now(),
                         report: &mut |_| {},
                     };
-                    let result = verify_and_save(&mut api, |secret| {
+                    let result = verify_and_save(&mut api, |_, _, secret| {
                         let account = Account::decode(secret.into());
                         assert_eq!(account.username.as_deref(), Some("Example"));
                         assert_eq!(

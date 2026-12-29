@@ -48,6 +48,7 @@ pub struct Session {
     pub catalog: Catalog,
     pub editor: Option<Editor>,
     profile: Option<Profile>,
+    profiles: Vec<storage::SavedProfile>,
     owner: Option<i64>,
     sending: usize,
     search_ticket: u64,
@@ -65,6 +66,7 @@ impl Session {
             catalog: Catalog::default(),
             editor: None,
             profile: None,
+            profiles: vec![],
             owner: None,
             sending: 0,
             search_ticket: 0,
@@ -149,6 +151,66 @@ impl Session {
         self.profile.as_ref().and_then(|p| p.id)
     }
 
+    fn show_profiles(&mut self, app: &App, profiles: Vec<storage::SavedProfile>) {
+        self.profiles = profiles;
+        self.render_profiles(app);
+    }
+
+    fn render_profiles(&self, app: &App) {
+        let current = self.profiles.iter().find(|p| Some(p.user_id) == self.owner);
+        app.set_has_profile(current.is_some());
+        app.set_first_sync(current.is_some_and(|p| p.last_sync.is_none()));
+        let others = self
+            .profiles
+            .iter()
+            .filter(|p| Some(p.user_id) != self.owner)
+            .map(|p| {
+                let mut summary = if p.titles == 0 && p.last_sync.is_none() {
+                    "Not synced yet".to_owned()
+                } else if p.titles == 1 {
+                    "1 title".to_owned()
+                } else {
+                    format!("{} titles", p.titles)
+                };
+                if p.pending > 0 {
+                    summary.push_str(&format!(" · {} pending", p.pending));
+                }
+                crate::ProfileRow {
+                    name: p.label().into(),
+                    summary: summary.into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        app.set_other_profiles(others.as_slice().into());
+    }
+
+    pub fn switch_profile(&mut self, app: &App, index: i32) {
+        if app.get_panel() != "account"
+            || app.get_switching()
+            || app.get_busy()
+            || app.get_editing_id() != 0
+            || self.sending != 0
+        {
+            return;
+        }
+        let Some(target) = self
+            .profiles
+            .iter()
+            .filter(|p| Some(p.user_id) != self.owner)
+            .nth(index as usize)
+        else {
+            return;
+        };
+        if self.send(app, Job::Switch(target.user_id)) {
+            app.set_token(Default::default());
+            app.set_client_id(Default::default());
+            app.set_error(Default::default());
+            app.set_busy(true);
+            app.set_restoring_account(true);
+            self.permissions(app);
+        }
+    }
+
     fn permissions(&self, app: &App) {
         let editable = can_edit(self.owner, self.user());
         app.set_connected(self.profile.is_some());
@@ -161,6 +223,12 @@ impl Session {
             .profile
             .as_ref()
             .and_then(|p| p.name.clone())
+            .or_else(|| {
+                self.profiles
+                    .iter()
+                    .find(|p| Some(p.user_id) == self.owner)
+                    .map(|p| p.label())
+            })
             .or_else(|| self.user().map(|id| format!("AniList · ID {id}")))
             .unwrap_or_else(|| "AniList account".into());
         app.set_account_name(name.into());
@@ -195,10 +263,25 @@ impl Session {
         app.set_page(1);
     }
 
-    fn load_library(&mut self, app: &App, snapshot: AppResult<Snapshot>) {
+    fn load_library(&mut self, windows: &Windows, snapshot: AppResult<Snapshot>) {
+        let app = &windows.main();
         match snapshot {
             Ok(snapshot) => {
+                if self.owner != snapshot.owner
+                    && (self.owner.is_some() || app.get_panel() == "account")
+                {
+                    app.set_query(Default::default());
+                    app.set_selected(Default::default());
+                    app.set_full(false);
+                    app.set_needs_reconnect(false);
+                    app.set_avatar(Default::default());
+                    self.profile = None;
+                    self.reset_catalog(windows);
+                    windows.editor().set_selected(Default::default());
+                    windows.editor().set_draft_notes(Default::default());
+                }
                 self.owner = snapshot.owner;
+                self.render_profiles(app);
                 self.library = Library::default();
                 self.library.entries = snapshot.entries.into_iter().map(Rc::new).collect();
                 self.library.pending = snapshot
@@ -228,7 +311,7 @@ impl Session {
         let app = &windows.main();
         self.account(windows, profile);
         app.set_restoring_account(false);
-        app.set_busy(false);
+        app.set_busy(app.get_managing_data());
         self.permissions(app);
         self.refresh_catalog(windows);
     }
@@ -239,6 +322,7 @@ impl Session {
             || app.get_switching()
             || app.get_editing_id() != 0
             || self.sending > 0
+            || (action == LocalAction::Remove && !app.get_has_profile())
             || (action == LocalAction::Disconnect && self.profile.is_none())
         {
             return;
@@ -276,8 +360,17 @@ impl Session {
                 app.set_full(false);
                 app.set_message("Disconnected. Saved login removed from this computer.".into());
             }
+            (LocalAction::Remove, Ok(())) => {
+                app.set_needs_reconnect(false);
+                app.set_message("Profile removed from this computer.".into());
+            }
+            (LocalAction::Remove, Err(_)) => app.set_error(
+                "Could not finish removing the profile. Check the saved login and retry.".into(),
+            ),
             (LocalAction::Clear, Ok(())) => {
-                self.owner = None;
+                if !app.get_has_profile() {
+                    self.owner = None;
+                }
                 self.library = Library::default();
                 app.set_query(Default::default());
                 app.set_selected(Default::default());
@@ -380,7 +473,11 @@ impl Session {
             Event::Inspected(action, data) if app.get_managing_data() => match data {
                 Ok(data) => {
                     self.confirmation = Some((action, data));
-                    crate::dialog::local_data(action, data).show(app, "local");
+                    let mut prompt = crate::dialog::local_data(action, data);
+                    if action == LocalAction::Remove {
+                        prompt.title = format!("Remove {}?", app.get_account_name());
+                    }
+                    prompt.show(app, "local");
                 }
                 Err(_) => {
                     app.set_error("Could not check pending edits. Nothing was removed.".into());
@@ -390,7 +487,17 @@ impl Session {
             Event::LocalResult(action, result) if app.get_managing_data() => {
                 self.local_result(windows, action, result);
             }
-            Event::LibraryLoaded(snapshot) => self.load_library(app, snapshot),
+            Event::Profiles(profiles) => {
+                self.show_profiles(app, profiles);
+                self.permissions(app);
+            }
+            Event::SwitchFailed => {
+                app.set_busy(false);
+                app.set_restoring_account(false);
+                app.set_error("Could not open this profile. Try again.".into());
+                self.permissions(app);
+            }
+            Event::LibraryLoaded(snapshot) => self.load_library(windows, snapshot),
             Event::AccountRestored(profile) => self.restore_account(windows, profile),
             Event::Status(status) if !self.connecting => app.set_message(status.into()),
             Event::Connected(result) => {
@@ -403,7 +510,11 @@ impl Session {
                         app.set_switching(false);
                         app.set_full(false);
                         app.set_client_id(Default::default());
-                        app.set_message("Connected. Select Sync list to load your library.".into());
+                        if app.get_first_sync() || !app.get_has_profile() {
+                            app.set_message(
+                                "Connected. Select Sync list to load your library.".into(),
+                            );
+                        }
                         self.avatar(app);
                     }
                     Err(error) => {
@@ -419,7 +530,7 @@ impl Session {
                 self.permissions(app);
             }
             Event::Synced(result, snapshot, profile) => {
-                self.load_library(app, snapshot);
+                self.load_library(windows, snapshot);
                 self.restore_account(windows, profile);
                 if !self.library_failure(app, &result) {
                     match result {
@@ -530,7 +641,7 @@ impl Session {
         );
         if personal {
             let data = match &mut self.backend {
-                Backend::Live(_) => storage::editor_data(id)
+                Backend::Live(_) => storage::editor_data(self.owner.unwrap_or_default(), id)
                     .ok()
                     .flatten()
                     .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
@@ -1016,7 +1127,7 @@ impl Session {
 }
 
 fn can_edit(owner: Option<i64>, user: Option<i64>) -> bool {
-    owner.is_some() && user.is_none_or(|id| Some(id) == owner)
+    owner.is_some_and(|id| id > 0) && user.is_none_or(|id| Some(id) == owner)
 }
 
 #[test]

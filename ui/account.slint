@@ -11,7 +11,8 @@ component Copy inherits Text {
 
 component Profile inherits Rectangle {
     in property <bool> active;
-    height: 282px;
+    private property <length> extra: App.other-profiles.length == 0 ? 0px : 46px + App.other-profiles.length * 70px;
+    height: 282px + extra;
     init => { if root.active { switch-account.focus(); } }
     Rectangle {
         y: 0px;
@@ -25,10 +26,10 @@ component Profile inherits Rectangle {
             source: App.avatar;
             image-fit: cover;
         }
-        Eyebrow { x: name.x; y: 25px; text: "ANILIST"; }
+        Eyebrow { x: name.x; y: 14px; text: App.connected ? "ACTIVE PROFILE" : "OFFLINE PROFILE"; }
         name := Text {
             x: App.avatar.width > 0 ? 94px : 20px;
-            y: 46px;
+            y: 33px;
             width: parent.width - self.x - 20px;
             color: #e3edf6;
             font-size: 20px;
@@ -36,18 +37,59 @@ component Profile inherits Rectangle {
             overflow: elide;
             text: App.account-name == "" ? "AniList account connected" : App.account-name;
         }
+        Text {
+            x: name.x;
+            y: 65px;
+            color: #adc0d2;
+            font-size: 13px;
+            text: (App.title-count == 1 ? "1 title" : App.title-count + " titles")
+                + (App.pending > 0 ? " · " + App.pending + " pending" : "");
+        }
     }
     switch-account := Action {
         y: 114px;
         width: parent.width;
-        label: App.needs-reconnect ? "Reconnect to AniList" : "Connect another account";
+        label: App.needs-reconnect ? "Reconnect to AniList" : App.connected ? "Add account" : "Connect an account";
         primary: App.needs-reconnect;
         enabled: root.active && App.editing-id == 0;
         clicked => { App.switching = true; }
     }
-    Eyebrow { x: 0px; y: 204px; text: "SYNC OPTIONS"; }
+    if App.other-profiles.length > 0: Eyebrow { x: 0px; y: 185px; text: "SWITCH PROFILE"; }
+    for profile[i] in App.other-profiles: Press {
+        y: 212px + i * 70px;
+        height: 62px;
+        width: parent.width;
+        border-radius: 6px;
+        enabled: root.active && App.editing-id == 0;
+        label: "Switch to " + profile.name + " · " + profile.summary;
+        background: self.hovered ? #25364a : #192a3d;
+        clicked => { App.switch-profile(i); }
+        Text {
+            x: 16px; y: 10px;
+            width: parent.width - 96px;
+            overflow: elide;
+            text: profile.name;
+            color: #e3edf6;
+            font-size: 16px;
+            font-weight: 700;
+        }
+        Text {
+            x: 16px; y: 34px;
+            text: profile.summary;
+            color: #adc0d2;
+            font-size: 13px;
+        }
+        Text {
+            x: parent.width - 70px;
+            text: "Switch";
+            color: #7acfff;
+            font-size: 14px;
+            font-weight: 700;
+        }
+    }
+    Eyebrow { x: 0px; y: 204px + root.extra; text: "SYNC OPTIONS"; }
     Press {
-        y: 232px;
+        y: 232px + root.extra;
         height: 46px;
         label: "Refresh all anime details on next sync";
         enabled: root.active;
@@ -90,13 +132,13 @@ component Connect inherits Rectangle {
         color: #e3edf6;
         font-size: 23px;
         font-weight: 700;
-        text: App.needs-reconnect ? "Reconnect to AniList" : App.switching ? "Connect another account" : "Connect AniList";
+        text: App.needs-reconnect ? "Reconnect to AniList" : App.switching && App.connected ? "Add account" : "Connect AniList";
     }
     intro := Copy {
         y: 46px;
         text: App.needs-reconnect
             ? "Use your existing client ID to authorize again, then paste the new token. Only the same AniList account can sync your pending edits."
-            : (App.switching ? "Your current account stays connected until AniList verifies the new token.\n\n" : "")
+            : (App.switching ? "Sign in to a saved account to reopen its library, or add a new account to start with an empty list.\n\n" : "")
             + "Create an AniList API application with the PIN redirect URL below, then enter its numeric client ID.";
     }
     Action {
@@ -177,6 +219,10 @@ component Connect inherits Rectangle {
 
 export component Account inherits Rectangle {
     private property <bool> active: App.panel == "account" && !App.busy && !App.sending;
+    private property <bool> switching: App.switching;
+    changed switching => { page.offset = 0px; }
+    private property <string> current: App.account-name;
+    changed current => { page.offset = 0px; }
     private property <bool> connected: App.connected;
     changed connected => { page.offset = 0px; }
     page := Page {
@@ -193,8 +239,8 @@ export component Account inherits Rectangle {
                 text: App.error;
                 font-size: 14px;
             }
-            if App.connected && !App.switching: Profile { active: root.active; }
-            if !App.connected || App.switching: Connect { active: root.active; }
+            if (App.connected || App.has-profile) && !App.switching: Profile { active: root.active; }
+            if (!App.connected && !App.has-profile) || App.switching: Connect { active: root.active; }
             if !App.switching && (App.error != "" || App.message != ""): Copy {
                 color: App.error != "" ? #ff879b : #91a8bd;
                 text: App.error != "" ? App.error : App.message;
@@ -206,8 +252,8 @@ export component Account inherits Rectangle {
                 Copy {
                     font-size: 14px;
                     text: App.connected
-                        ? "Disconnect to remove the saved login. Clear local data to remove the offline library for all accounts."
-                        : "Clear local data to remove the offline library for all accounts.";
+                        ? "Disconnect keeps this library offline. Clear local data removes offline libraries for all accounts."
+                        : "Clear local data removes offline libraries for all accounts.";
                 }
                 HorizontalLayout {
                     spacing: 12px;
@@ -224,6 +270,12 @@ export component Account inherits Rectangle {
                         clicked => { App.clear-local(); }
                     }
                     Rectangle {}
+                }
+                if App.has-profile: Action {
+                    label: "Remove profile";
+                    enabled: root.active && App.editing-id == 0;
+                    changed focused => { if self.focused { page.offset = min(0px, page.height - page.extent); } }
+                    clicked => { App.remove-profile(); }
                 }
             }
         }
