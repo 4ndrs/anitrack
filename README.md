@@ -163,7 +163,7 @@ cargo run --locked --release --features demo
    select **Connect**. Keep the token private.
 5. Select **Sync list** to import your anime list, covers, scores and notes.
 
-![Connect AniList with the redirect URL, client ID and access token fields](docs/previews/authorize.png)
+![Account before connecting, with empty client ID and token fields and the Privacy policy link](docs/previews/authorize.png)
 
 <details>
 <summary>Switch accounts or renew an expired token</summary>
@@ -293,6 +293,10 @@ AniTrack removes the local copy, including notes and pending edits.
 ![Confirmation asking whether to remove the selected entry from AniList](docs/previews/delete.png)
 
 ## Personal data and backups
+
+The [privacy policy](https://anitrack.4ndrs.dev/privacy) explains what AniTrack
+stores on your computer and what it sends to AniList. You can also open it
+from **Account** before you connect.
 
 Quit AniTrack before copying the database or switching builds. Installed
 and development builds share the same file by default.

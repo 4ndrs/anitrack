@@ -375,7 +375,7 @@ impl Session {
             {
                 app.set_avatar(covers::image(&data).unwrap_or_default());
             }
-            Event::BrowserFailed(Link::Authorize(_) | Link::Developer)
+            Event::BrowserFailed(Link::Authorize(_) | Link::Developer | Link::Privacy)
                 if app.get_panel() == "account" =>
             {
                 app.set_error("Could not open your browser.".into())
