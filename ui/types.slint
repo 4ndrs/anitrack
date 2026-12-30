@@ -34,23 +34,24 @@ export struct ProfileRow {
 
 export global App {
     in-out property <bool> signin-trial;
+    in-out property <bool> signin-enabled;
+    in-out property <bool> manual-signin;
     in-out property <bool> reconnecting;
     in-out property <string> signin-stage;
     in-out property <string> match-number;
-    in-out property <string> signin-code;
     in-out property <string> signin-notice;
     in-out property <string> candidate-name;
     callback start-signin();
     callback cancel-signin();
-    callback redeem-signin();
+    callback paste-signin();
     callback accept-signin();
     public function reset-signin() {
         self.signin-stage = "";
-        self.signin-code = "";
         self.match-number = "";
         self.candidate-name = "";
         self.signin-notice = "";
         self.reconnecting = false;
+        self.manual-signin = false;
     }
 
     in-out property <[ProfileRow]> other-profiles;
@@ -67,6 +68,7 @@ export global App {
     out property <string> empty-hint: self.library-state == LibraryState.failed
         ? "Check local storage, then reopen AniTrack."
         : self.empty-title == "" || self.restoring-account ? ""
+        : self.signin-trial ? "Sync is off in this sign-in trial."
         : !self.connected ? "Connect your AniList account and sync your list."
         : self.first-sync && self.title-count == 0 ? "Select Sync list to download this profile’s library."
         : "Try a different search or status.";
@@ -77,6 +79,7 @@ export global App {
         : self.pending > 0 ? "Saved locally · \{self.pending} pending."
             + (self.can-sync && self.can-add ? " Select Sync list to retry." : "")
         : !self.library-ready || self.busy ? ""
+        : self.signin-trial ? "Open Account to try a sample profile."
         : !self.connected ? "Open Account to connect to AniList."
         : !self.can-edit ? "Sync list to enable editing for this account."
         : "";

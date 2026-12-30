@@ -1,182 +1,215 @@
-//! Loopback boundary checks and an optional cross-repository test.
-use super::{Failure, Service};
-use reqwest::header::{COOKIE, LOCATION, ORIGIN, SET_COOKIE};
+//! Sample server checks and an optional cross-repository test.
+use super::{Attempt, B64, Failure, LIFETIME, Service, now};
+use base64::Engine;
+use crypto_box::{PublicKey, SecretKey, aead::OsRng};
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::{Value, json};
 
+#[cfg(feature = "signin-trial")]
 #[test]
-#[ignore = "requires ANITRACK_TRIAL_PORT from the website's local sample server"]
-fn sample_handoff() {
+#[ignore = "requires ANITRACK_TRIAL_PORT and ANITRACK_TRIAL_DRIVER"]
+fn sample_browser_signin() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
     let port = std::env::var("ANITRACK_TRIAL_PORT")
         .unwrap()
         .parse()
         .unwrap();
+    let driver = std::env::var_os("ANITRACK_TRIAL_DRIVER").unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            let service = Service::new(port).unwrap();
-            for manual in [false, true] {
-                let Ok((a, listener)) = service.start().await else {
-                    panic!("start failed")
-                };
-                let receiver = service.clone();
-                let pending = a.clone();
-                let callback =
-                    tokio::spawn(async move { receiver.receive_callback(listener, pending).await });
-                let mut url = service.begin(&a);
-                let mut cookie = String::new();
-                let mut choice =
-                    ["continue", "7", if manual { "manual" } else { "open" }].into_iter();
-                let mut form = None;
-                let mut code = String::new();
-                let mut matched = false;
-                for _ in 0..10 {
-                    let request = match form.take() {
-                        Some(fields) => service
-                            .http
-                            .post(&url)
-                            .header(ORIGIN, &service.origin)
-                            .form(&fields),
-                        None => service.http.get(&url),
-                    };
-                    let request = if url.starts_with(&service.url("browser/")) {
-                        request.header(COOKIE, &cookie)
-                    } else {
-                        request
-                    };
-                    let Ok(response) = request.send().await else {
-                        panic!("sample server unavailable")
-                    };
-                    if let Some(value) = response.headers().get(SET_COOKIE) {
-                        cookie = value.to_str().unwrap().split(';').next().unwrap().into();
-                    }
-                    if response.status().is_redirection() {
-                        let path = response.headers()[LOCATION].to_str().unwrap();
-                        if path.starts_with('/') && !path.starts_with("//") {
-                            url = format!("{}{path}", service.origin);
-                        } else {
-                            assert!(
-                                path.starts_with("http://127.0.0.1:49187/api/signin/callback?")
-                                    || path == service.url("browser/confirm")
-                            );
-                            url = path.into();
-                        }
-                        continue;
-                    }
-                    assert!(
-                        response.status().is_success(),
-                        "unexpected response {} at {}",
-                        response.status(),
-                        response.url().path()
-                    );
-                    let Ok(html) = response.text().await else {
-                        panic!("invalid sample page")
-                    };
-                    if let Some(value) = choice.next() {
-                        if value == "open" || value == "manual" {
-                            matched = html.contains(&format!("<output>{}</output>", a.number));
-                            assert!(matched);
-                        }
-                        let action = html
-                            .split_once("<form action=\"")
-                            .unwrap()
-                            .1
-                            .split('"')
-                            .next()
-                            .unwrap();
-                        assert!(matches!(
-                            action,
-                            "/api/signin/browser/begin"
-                                | "/api/signin/browser/confirm"
-                                | "/sample/authorize"
-                        ));
-                        url = format!("{}{action}", service.origin);
-                        let csrf = html
-                            .split_once("name=\"csrf\" value=\"")
-                            .unwrap()
-                            .1
-                            .split('"')
-                            .next()
-                            .unwrap();
-                        form = Some([("choice", value.to_owned()), ("csrf", csrf.to_owned())]);
-                    } else {
-                        if manual {
-                            code = html
-                                .split_once("<output>")
-                                .unwrap()
-                                .1
-                                .split('<')
-                                .next()
-                                .unwrap()
-                                .into();
-                            assert_eq!(code.len(), 8);
-                        } else {
-                            assert!(html.contains("dev.4ndrs.anitrack.trial:/signin"));
-                        }
-                        break;
-                    }
-                }
-                assert!(matched);
-                assert!(callback.await.unwrap().is_ok());
-                let Ok(profile) = service.redeem(a.clone(), code, Some(7)).await else {
-                    panic!("verification failed")
-                };
-                assert_eq!(profile.name.as_deref(), Some("Evening Post"));
-                assert!(matches!(
-                    service.redeem(a, String::new(), None).await,
-                    Err(Failure::Expired)
-                ));
-            }
-            let Ok((a, listener)) = service.start().await else {
-                panic!("start failed")
+            let service = Service::trial(port).unwrap();
+            let mut attempt = service.start().await.unwrap();
+            let mut browser = Command::new("node")
+                .arg(driver)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            writeln!(browser.stdin.take().unwrap(), "{}", service.begin(&attempt)).unwrap();
+            let output = browser.wait_with_output().unwrap();
+            assert!(output.status.success(), "sample browser failed");
+            let Ok(reply) = std::str::from_utf8(&output.stdout) else {
+                panic!("invalid browser output")
             };
-            drop(listener);
-            service.cancel(a.clone()).await;
-            assert!(matches!(
-                service.redeem(a, String::new(), None).await,
-                Err(Failure::Expired)
-            ));
+            let token = attempt.accept(reply.trim_end()).unwrap();
+            assert!(attempt.accept(reply.trim_end()).is_err());
+            let profile = service.verify_trial(token, Some(7)).await.unwrap();
+            assert_eq!(profile.id, Some(7));
+            assert_eq!(profile.name.as_deref(), Some("Evening Post"));
         });
 }
 
 #[test]
-fn malformed_callbacks_leave_the_desktop_listener_available_until_canceled() {
-    tokio::runtime::Builder::new_current_thread()
+fn start_sends_public_key_and_opens_ticket_in_fragment() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let signing_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let fixture = std::thread::spawn(move || {
+        let (mut socket, _) = server.accept().unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut lines = reader.by_ref().lines().map(Result::unwrap);
+        assert_eq!(lines.next().unwrap(), "POST /api/signin/start HTTP/1.1");
+        let mut size = 0;
+        for line in lines.take_while(|line| !line.is_empty()) {
+            if let Some(len) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                size = len.parse().unwrap();
+            }
+        }
+        let mut body = vec![0; size];
+        reader.read_exact(&mut body).unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(request.as_object().unwrap().len(), 2);
+        for field in ["id", "key"] {
+            assert_eq!(
+                B64.decode(request[field].as_str().unwrap()).unwrap().len(),
+                32
+            );
+        }
+        let reply =
+            serde_json::json!({"ticket":"abc-def","number":"012345","signingKey":signing_key});
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}"
+        )
+        .unwrap();
+    });
+    let service = Service::trial(address.port()).unwrap();
+    let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(async {
-            let service = Service::new(0).unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let mut a = super::sample_attempt();
-            a.state = "expected".into();
-            let receiver = service.clone();
-            let pending = a.clone();
-            let callback =
-                tokio::spawn(async move { receiver.receive_callback(listener, pending).await });
-            // A spurious local request must neither consume nor redirect the pending login.
-            let base = format!("http://{address}/api/signin/callback");
-            let good = format!("{base}?state={}&code=sample", a.state);
-            for req in [
-                service.http.get(format!("{base}?state=wrong&code=sample")),
-                service.http.get(format!("{good}&state={}", a.state)),
-                service.http.get(format!("{good}&error=access_denied")),
-                service.http.get(&good).header("host", "example.invalid"),
-                service.http.post(&good),
-                service.http.get(&good).header("content-length", "1"),
-            ] {
-                let Ok(response) = req.send().await else {
-                    panic!("listener unavailable")
-                };
-                assert_eq!(response.status(), 400);
-                assert!(response.headers().get(LOCATION).is_none());
-                assert_eq!(response.headers()["cache-control"], "no-store");
-            }
+        .block_on(service.start());
+    let Ok(attempt) = result else {
+        panic!("start failed")
+    };
+    fixture.join().unwrap();
+    assert_eq!(attempt.number, "012345");
+    assert_eq!(
+        service.begin(&attempt),
+        format!("http://{address}/api/signin/browser/begin#abc-def")
+    );
+}
 
-            assert!(!callback.is_finished());
-            callback.abort();
-            assert!(callback.await.is_err());
-            assert!(tokio::net::TcpListener::bind(address).await.is_ok());
-        });
+fn random_signer() -> Ed25519KeyPair {
+    let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap()
+}
+
+fn sample() -> (Attempt, Ed25519KeyPair, PublicKey, Value) {
+    let signer = random_signer();
+    let secret = SecretKey::generate(&mut OsRng);
+    let public = secret.public_key();
+    let attempt = Attempt {
+        deadline: std::time::Instant::now() + LIFETIME,
+        expires: now() + LIFETIME.as_secs(),
+        number: "123456".into(),
+        id: B64.encode([1; 32]),
+        ticket: String::new(),
+        issuer: "anitrack-trial",
+        secret: Some(secret),
+        signing_key: signer.public_key().as_ref().try_into().unwrap(),
+    };
+    let grant = json!({
+        "iss": "anitrack-trial", "aud": "anitrack-desktop", "id": attempt.id,
+        "key": B64.encode(&public), "exp": now() + 60, "token": "x".repeat(1100)
+    });
+    (attempt, signer, public, grant)
+}
+
+fn seal(signer: &Ed25519KeyPair, recipient: &PublicKey, grant: &Value) -> String {
+    let message = serde_json::to_vec(grant).unwrap();
+    let signed = [signer.sign(&message).as_ref(), &message].concat();
+    B64.encode(recipient.seal(&mut OsRng, &signed).unwrap())
+}
+
+pub(in crate::signin) fn sample_attempt() -> (Attempt, String) {
+    let (attempt, signer, recipient, grant) = sample();
+    (attempt, seal(&signer, &recipient, &grant))
+}
+
+#[test]
+fn rejects_bad_replies_without_consuming_the_valid_one() {
+    let (mut attempt, signer, recipient, grant) = sample();
+    let valid = seal(&signer, &recipient, &grant);
+    let other = random_signer();
+    for invalid in [
+        String::new(),
+        "not a response".into(),
+        "x".repeat(32_769),
+        B64.encode([0; 33]),
+        valid[..valid.len() - 1].to_owned(),
+        B64.encode(recipient.seal(&mut OsRng, b"short").unwrap()),
+        seal(&other, &recipient, &grant),
+        seal(
+            &signer,
+            &SecretKey::generate(&mut OsRng).public_key(),
+            &grant,
+        ),
+    ] {
+        assert!(matches!(attempt.accept(&invalid), Err(Failure::Invalid)));
+    }
+    for (field, invalid) in [
+        ("iss", json!("other")),
+        ("aud", json!("other")),
+        ("id", json!(B64.encode([2; 32]))),
+        ("key", json!(B64.encode([3; 32]))),
+        ("exp", json!(now() + 90)),
+        ("token", json!("")),
+    ] {
+        let mut bad = grant.clone();
+        bad[field] = invalid;
+        assert!(
+            matches!(
+                attempt.accept(&seal(&signer, &recipient, &bad)),
+                Err(Failure::Invalid)
+            ),
+            "{field}"
+        );
+    }
+    let mut stale = grant;
+    stale["exp"] = json!(now());
+    assert!(matches!(
+        attempt.accept(&seal(&signer, &recipient, &stale)),
+        Err(Failure::Stale)
+    ));
+    assert_eq!(attempt.accept(&valid).unwrap().len(), 1100);
+    assert!(attempt.accept(&valid).is_err());
+}
+
+#[test]
+fn a_new_or_expired_attempt_cannot_accept_an_old_reply() {
+    let (mut first, reply) = sample_attempt();
+    let (mut second, _) = sample_attempt();
+    assert!(second.accept(&reply).is_err());
+    first.deadline = std::time::Instant::now();
+    assert!(matches!(first.accept(&reply), Err(Failure::Expired)));
+}
+
+#[test]
+fn desktop_requires_the_pinned_signer_and_live_issuer() {
+    let (mut attempt, signer, public, mut grant) = sample();
+    let pin = attempt.signing_key;
+    let service = Service::live(pin).unwrap();
+    assert_eq!(
+        service.begin(&attempt),
+        "https://anitrack.4ndrs.dev/api/signin/browser/begin#"
+    );
+    assert!(
+        service
+            .signer(&B64.encode(random_signer().public_key().as_ref()))
+            .is_err()
+    );
+    attempt.signing_key = service.signer(&B64.encode(pin)).unwrap();
+    attempt.issuer = service.issuer();
+    assert!(attempt.accept(&seal(&signer, &public, &grant)).is_err());
+    grant["iss"] = json!("https://anitrack.4ndrs.dev");
+    assert!(attempt.accept(&seal(&signer, &public, &grant)).is_ok());
 }

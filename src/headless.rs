@@ -1915,3 +1915,45 @@ fn browser_signin_needs_confirmation_and_close_cancels_the_attempt() {
     assert!(app.app().get_signin_stage().is_empty());
     assert!(app.app().get_candidate_name().is_empty());
 }
+
+#[test]
+fn enabled_browser_signin_keeps_the_manual_form_available() {
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    app.desktop.receive(Event::LibraryLoaded(Ok(Snapshot {
+        entries: vec![],
+        owner: None,
+        pending: vec![],
+        last_sync: None,
+    })));
+    app.desktop.receive(Event::AccountRestored(None));
+    let state = app.app();
+    assert!(!state.get_signin_enabled());
+    state.invoke_select_tab(crate::tab_index("COMPLETED"));
+    state.set_signin_enabled(true);
+    state.invoke_open("account".into(), 0);
+    app.settle();
+    app.capture("browser-account");
+    app.key(Key::Tab);
+    app.key(Key::Return);
+    app.settle();
+    assert!(app.app().get_manual_signin());
+    app.type_text("123");
+    assert_eq!(app.app().get_client_id(), "123");
+    app.app().set_token("test-only".into());
+    app.app().invoke_connect_account();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Connect(_))));
+    assert!(app.app().get_token().is_empty());
+    app.desktop
+        .receive(Event::Connected(Ok(crate::sync::Profile {
+            id: Some(7),
+            name: Some("Evening Post".into()),
+            avatar_url: None,
+        })));
+    assert!(!app.app().get_manual_signin());
+    app.settle();
+    app.click(SWITCH_ACCOUNT);
+    app.settle();
+    assert!(app.app().get_switching());
+    assert!(!app.app().get_manual_signin());
+    assert!(jobs.try_recv().is_err());
+}

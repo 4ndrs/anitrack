@@ -1,5 +1,5 @@
 import { App } from "types.slint";
-import { Action, Eyebrow, Field } from "controls.slint";
+import { Action, Eyebrow } from "controls.slint";
 
 component Copy inherits Text {
     wrap: word-wrap;
@@ -11,31 +11,46 @@ component Copy inherits Text {
 export component SignIn inherits VerticalLayout {
     spacing: 16px;
     private property <string> stage: App.signin-stage;
-    Eyebrow { text: "LOCAL TRIAL"; }
+    private property <bool> reconnect: App.reconnecting || App.needs-reconnect;
+    private property <bool> active: App.panel == "account" && !App.busy && !App.sending && App.editing-id == 0;
+    Eyebrow { text: App.signin-trial ? "LOCAL TRIAL" : "BROWSER SIGN-IN"; }
     Text {
         color: #e3edf6;
         font-size: 24px;
         font-weight: 700;
         text: root.stage == "confirm" ? "Is this your account?"
             : root.stage == "waiting" ? "Check your browser"
-            : App.reconnecting ? "Reconnect to AniList" : "Connect AniList";
+            : root.reconnect ? "Reconnect to AniList" : "Connect AniList";
     }
     if root.stage == "": Copy {
-        text: App.reconnecting ? "Choose " + App.account-name + " in your browser to reconnect this profile."
-            : "Try signing in with a sample account. Your real library and saved logins stay untouched.";
+        text: (root.reconnect ? "Choose " + App.account-name + " in your browser to reconnect this profile."
+            : App.signin-trial ? "Try a sample account. Only this app holds the temporary key to read your sign-in response. The sign-in server needs no database."
+            : "Approve access on AniList, then compare the numbers.")
+            + (App.signin-trial ? "" : " The AniTrack website handles your token briefly and returns an encrypted response.");
     }
     if root.stage == "": Action {
         label: "Sign in with AniList ↗";
+        enabled: root.active;
         primary: true;
         init => { self.focus(); }
         clicked => { App.start-signin(); }
     }
+    if root.stage == "" && !App.signin-trial: Action {
+        label: "Use a client ID and token instead";
+        enabled: root.active;
+        clicked => {
+            App.manual-signin = true;
+            App.error = "";
+            App.signin-notice = "";
+        }
+    }
+    if root.stage == "saving": Copy { text: "Saving to your system credential store…"; }
     if root.stage == "starting" || root.stage == "checking": Copy {
         text: root.stage == "starting" ? "Opening your browser…" : "Verifying the account…";
     }
     if root.stage == "waiting": VerticalLayout {
         spacing: 14px;
-        Copy { text: "Approve access and check that this number matches before opening AniTrack."; }
+        Copy { text: "Compare these digits in your browser. Confirm a match and choose “Open AniTrack”, or cancel if they differ."; }
         Rectangle {
             background: #192a3d;
             border-radius: 7px;
@@ -46,23 +61,7 @@ export component SignIn inherits VerticalLayout {
                 text: App.match-number;
             }
         }
-        Copy { text: "If the browser can’t open AniTrack, choose “Use a code instead” and enter the eight characters here."; }
-        HorizontalLayout {
-            spacing: 10px;
-            code := Field {
-                label: "One-time code";
-                init => { self.focus(); }
-                placeholder: self.label;
-                value <=> App.signin-code;
-                accepted => { if submit.enabled { App.redeem-signin(); } }
-            }
-            submit := Action {
-                label: "Continue";
-                primary: true;
-                enabled: App.signin-code != "";
-                clicked => { App.redeem-signin(); }
-            }
-        }
+        Copy { text: "If AniTrack doesn’t open, choose “Copy sign-in response” in your browser, then paste it here."; }
     }
     if root.stage == "confirm": VerticalLayout {
         spacing: 14px;
@@ -79,17 +78,30 @@ export component SignIn inherits VerticalLayout {
                 text: App.candidate-name;
             }
         }
-        Copy { text: "This sample profile stays in memory until you quit. No changes will be sent to AniList."; }
+        Copy {
+            text: App.signin-trial ? "This sample profile stays in memory until you quit. No changes will be sent to AniList."
+                : "Confirm to save access in your system credential store and open this profile. Use Sync list when you’re ready to refresh it.";
+        }
         Action {
             label: "Confirm account";
+            enabled: root.active;
             init => { self.focus(); }
             primary: true;
             clicked => { App.accept-signin(); }
         }
     }
     if App.signin-notice != "": Copy { text: App.signin-notice; color: #ff9aab; }
-    if root.stage != "" || App.switching: Action {
-        label: "Cancel";
-        clicked => { App.cancel-signin(); }
+    if root.stage != "saving" && (root.stage != "" || App.switching): HorizontalLayout {
+        spacing: 12px;
+        if root.stage == "waiting": Action {
+            label: "Paste sign-in response";
+            primary: true;
+            clicked => { App.paste-signin(); }
+        }
+        Action {
+            label: "Cancel";
+            clicked => { App.cancel-signin(); }
+        }
+        Rectangle {}
     }
 }

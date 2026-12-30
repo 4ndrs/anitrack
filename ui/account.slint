@@ -207,6 +207,7 @@ component Connect inherits Rectangle {
             App.token = "";
             App.client-id = "";
             App.error = "";
+            App.manual-signin = false;
             App.switching = false;
         }
     }
@@ -221,6 +222,11 @@ component Connect inherits Rectangle {
 export component Account inherits Rectangle {
     private property <bool> active: App.panel == "account" && !App.busy && !App.sending;
     private property <bool> switching: App.switching;
+    private property <bool> connecting: (!App.connected && !App.has-profile) || App.switching;
+    private property <bool> browser: (App.signin-trial || App.signin-enabled) && !App.manual-signin;
+    changed browser => { page.offset = 0px; }
+    private property <string> stage: App.signin-stage;
+    changed stage => { page.offset = 0px; }
     changed switching => { page.offset = 0px; }
     private property <string> current: App.account-name;
     changed current => { page.offset = 0px; }
@@ -241,18 +247,28 @@ export component Account inherits Rectangle {
                 font-size: 14px;
             }
             if (App.connected || App.has-profile) && !App.switching: Profile { active: root.active; }
-            if App.signin-trial && (App.switching || !App.connected): SignIn {}
+            if root.browser && root.connecting: SignIn {}
             if App.signin-trial && App.connected && !App.switching: Action {
                 label: "Try reconnecting";
                 clicked => { App.reconnecting = true; App.switching = true; }
             }
-            if !App.signin-trial && ((!App.connected && !App.has-profile) || App.switching): Connect { active: root.active; }
+            if !root.browser && root.connecting: Connect { active: root.active; }
+            if App.manual-signin && root.connecting: Action {
+                label: "Back to browser sign-in";
+                enabled: root.active;
+                clicked => {
+                    App.token = "";
+                    App.client-id = "";
+                    App.error = "";
+                    App.manual-signin = false;
+                }
+            }
             if !App.signin-trial && !App.switching && (App.error != "" || App.message != ""): Copy {
                 color: App.error != "" ? #ff879b : #91a8bd;
                 text: App.error != "" ? App.error : App.message;
                 font-size: 14px;
             }
-            if !App.switching && !App.demo: VerticalLayout {
+            if !App.switching && !App.demo && root.stage == "": VerticalLayout {
                 spacing: 12px;
                 Eyebrow { text: "ON THIS COMPUTER"; }
                 Copy {

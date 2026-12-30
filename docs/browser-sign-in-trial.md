@@ -1,25 +1,47 @@
 # Browser sign-in trial
 
-Run the sample server from [the website PR](https://github.com/4ndrs/anitrack.4ndrs.dev/pull/17)
-with `node signin/trial.ts` on Node.js 24.2 or newer. Keep it running and
-replace `PORT` below with the number it prints. Only use the sample accounts.
+This local demo uses two fictional accounts. The regular app still uses
+manual sign-in. No real AniList account, library or saved login is needed.
 
-The app reserves `127.0.0.1:49187` before opening your browser. Keep that
-port free and use the browser on the same computer. The sample provider
-returns to `/api/signin/callback` on that port. The app checks the state
-for this attempt, closes the listener and forwards the result to the local
-server in a POST body. Closing Account or canceling stops the listener.
-Both return options use this local callback.
+1. Start the sample server and the trial app as described below. Select
+   **Sign in with AniList** and approve **Evening Post** in your browser.
+2. Compare the six digits on both screens. Cancel if they differ or if
+   you didn’t start the request. Otherwise check **The numbers match**
+   and select **Open AniTrack**. Allow the browser to open the trial.
+3. If the app doesn’t open, choose **Copy sign-in response** in the browser,
+   then **Paste sign-in response** in the waiting app. The response expires
+   in at most a minute. AniTrack reads the clipboard only when you click.
+4. Check the name before choosing **Confirm account**. Try **Add account**
+   with **Summer Letters**, switch profiles, then select **Try reconnecting**
+   with the other account. A mismatch should leave your profile unchanged.
+
+Closing Account or selecting **Cancel** discards the temporary key. If you
+deny access in the browser, cancel in the app too. The app stops waiting
+after five minutes. Quit to discard both sample profiles.
+
+## Start the sample server
+
+In the matching local checkout of [the website](https://github.com/4ndrs/anitrack.4ndrs.dev),
+run the following with Node.js 24.2 or newer.
+
+```sh
+npm ci
+node signin/trial.ts
+```
+
+Leave it running and replace `PORT` below with the number it prints.
+Use the same computer for the app and browser. Run the remaining commands
+from the AniTrack source tree. Stop the server with Ctrl+C when finished.
 
 ## macOS
 
-From the desktop source tree, build a separate ad hoc signed bundle in a
-new directory. Launch it through macOS so it can receive the trial link.
+Build a separate ad hoc signed bundle in a new directory. Launch it
+through macOS so it can receive the trial link.
 
 ```sh
 trial=$(mktemp -d)
-scripts/package-signin-trial.sh "$trial/AniTrack Trial.app"
-open -W "$trial/AniTrack Trial.app" --args PORT
+scripts/package-signin-trial.sh "$trial/AniTrack Sealed Trial.app"
+open -W "$trial/AniTrack Sealed Trial.app" --args PORT
 ```
 
 ## Linux
@@ -28,37 +50,41 @@ open -W "$trial/AniTrack Trial.app" --args PORT
 cargo run --locked --features signin-trial -- PORT
 ```
 
-The one-time code works without desktop integration. To try automatic
-return in a disposable desktop session, put a copy of `target/debug/anitrack`
-named `anitrack-signin-trial` on that session’s PATH and install
+Paste works without desktop integration. To try automatic return in a
+disposable desktop session, put a copy of `target/debug/anitrack` named
+`anitrack-sealed-trial` on that session’s PATH. Install
 [the trial desktop entry](../packaging/linux/anitrack-signin-trial.desktop)
-in that session’s user applications directory. Refresh its desktop database.
-With a private `XDG_RUNTIME_DIR`, the second process forwards a wake-up to
-the waiting instance. No change to your installed AniTrack is needed.
+as `anitrack-sealed-trial.desktop` in the session’s user applications
+directory. Refresh its desktop database. With a private `XDG_RUNTIME_DIR`,
+the second process forwards the encrypted response to the waiting app.
 
-## What to check
+## How it works
 
-1. Select **Sign in with AniList** and continue to a sample account.
-   Compare the six digits on both screens. If they match, select
-   **Open AniTrack** and allow the browser to open the trial.
-2. Check the name before confirming. Try **Add account** with the other
-   sample profile. This time choose **Use a code instead** in the browser.
-   Enter the eight characters in the app within the displayed time.
-3. Switch between profiles. Try reconnecting with the wrong profile or
-   closing Account during approval. The previous profile must stay selected.
+The local server stands in for the website and simulates a provider.
+AniTrack creates a temporary key pair for each attempt. The website signs
+the sample response and encrypts it with the public key. Both the link
+and paste carry that same response, so the website needs no database of
+pending results. Browser history, process arguments or clipboard managers
+may retain encrypted copies.
 
-The link only wakes the app. A separate proof held in memory is required for
-both paths. The trial verifies a sample identity on the same loopback server
-and discards the synthetic token. There is no live sync or credential storage.
-Quit the app and stop the server with Ctrl+C to discard the trial state.
+Only the waiting app has the private key. It checks the signature, attempt
+and expiry, accepts one response, then discards the key. It asks the sample
+provider for the profile name and discards the synthetic token. The app
+never listens for HTTP requests, stores credentials or syncs a library.
 
-Only the simulated provider is supported. It checks a separate PKCE
-verifier before issuing a sample token. The desktop proof alone cannot
-bind a provider code to its original authorization. This trial does not
-establish whether AniList enforces PKCE.
+The trial trusts the signing key supplied by the local server. It cannot
+establish production trust, AniList’s protection against code substitution
+or how a hosted service would log callbacks. Live browser sign-in remains
+disabled.
 
-For an automated contract check against a fresh sample server, run
+## Optional integration check
+
+Set `ANITRACK_TRIAL_DRIVER` to a trusted local Node script that reads the
+begin URL from one line of standard input, approves Evening Post in the
+sample browser, and writes only the encrypted response to standard output.
+Keep both values out of logs.
 
 ```sh
-ANITRACK_TRIAL_PORT=PORT cargo test --locked --features signin-trial sample_handoff -- --ignored
+ANITRACK_TRIAL_PORT=PORT ANITRACK_TRIAL_DRIVER=/path/to/driver.cjs \
+  cargo test --locked --features signin-trial sample_browser_signin -- --ignored
 ```

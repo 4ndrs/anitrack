@@ -27,11 +27,26 @@ pub enum LocalAction {
     Clear,
 }
 
+// A monotonic clock can pause during laptop sleep. Keep the same wall-clock
+// limit while the worker is queued or the credential store waits for unlock.
+#[derive(Clone, Copy)]
+pub struct SigninDeadline {
+    pub monotonic: std::time::Instant,
+    pub wall: std::time::SystemTime,
+}
+
+impl SigninDeadline {
+    pub fn expired(self) -> bool {
+        std::time::Instant::now() >= self.monotonic || std::time::SystemTime::now() >= self.wall
+    }
+}
+
 pub enum Job {
     Switch(i64),
     Inspect(LocalAction),
     ApplyLocal(LocalAction, LocalData),
     Connect(String),
+    ConfirmSignin(sync::VerifiedSignin, Option<i64>, Weak<()>, SigninDeadline),
     Sync(bool),
     Upload(Weak<Edit>),
     Fields(u64, i64, i32),
@@ -122,6 +137,64 @@ fn startup_delivers_the_cache_before_reading_credentials() {
     assert!(matches!(inbox.try_recv(), Ok(Event::AccountRestored(None))));
 }
 
+fn confirm_signin(
+    candidate: sync::VerifiedSignin,
+    expected: Option<i64>,
+    active: Option<i64>,
+    attempt: Weak<()>,
+    deadline: SigninDeadline,
+) -> AppResult<(Profile, Snapshot)> {
+    candidate.confirm(expected, || {
+        active == expected && !deadline.expired() && attempt.upgrade().is_some()
+    })
+}
+
+fn connected(
+    events: &UnboundedSender<Event>,
+    active: &mut Option<i64>,
+    result: AppResult<(Profile, Snapshot)>,
+) -> Event {
+    Event::Connected(result.and_then(|(profile, library)| {
+        *active = library.owner;
+        events.send(Event::LibraryLoaded(Ok(library)))?;
+        send_profiles(events);
+        Ok(profile)
+    }))
+}
+
+#[test]
+fn browser_signin_rejects_cancelled_expired_or_switched_jobs_before_credential_access() {
+    let attempt = std::sync::Arc::new(());
+    let future = SigninDeadline {
+        monotonic: std::time::Instant::now() + Duration::from_secs(30),
+        wall: std::time::SystemTime::now() + Duration::from_secs(30),
+    };
+    let expired = SigninDeadline {
+        monotonic: std::time::Instant::now(),
+        ..future
+    };
+    let slept = SigninDeadline {
+        wall: std::time::UNIX_EPOCH,
+        ..future
+    };
+    for (active, guard, deadline) in [
+        (Some(7), Weak::new(), future),
+        (Some(7), std::sync::Arc::downgrade(&attempt), expired),
+        (Some(7), std::sync::Arc::downgrade(&attempt), slept),
+        (Some(8), std::sync::Arc::downgrade(&attempt), future),
+    ] {
+        let candidate = sync::sample_signin(Profile {
+            id: Some(7),
+            name: Some("First".into()),
+            avatar_url: None,
+        });
+        let error = confirm_signin(candidate, Some(7), active, guard, deadline)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "Sign-in changed");
+    }
+}
+
 async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
     let Ok(mut active) = restore_session(&events, sync::discover_login) else {
         return;
@@ -181,15 +254,11 @@ async fn run(mut jobs: UnboundedReceiver<Job>, events: UnboundedSender<Event>) {
                 Event::LocalResult(action, result)
             }
             Job::Connect(token) => {
-                let result = sync::connect(&token, report)
-                    .await
-                    .and_then(|(profile, library)| {
-                        active = library.owner;
-                        events.send(Event::LibraryLoaded(Ok(library)))?;
-                        send_profiles(&events);
-                        Ok(profile)
-                    });
-                Event::Connected(result)
+                connected(&events, &mut active, sync::connect(&token, report).await)
+            }
+            Job::ConfirmSignin(candidate, expected, attempt, deadline) => {
+                let result = confirm_signin(candidate, expected, active, attempt, deadline);
+                connected(&events, &mut active, result)
             }
             Job::Sync(full) => {
                 let result = match active {

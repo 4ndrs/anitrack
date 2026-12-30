@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=AniTrack Sign-in Trial
+Name=AniTrack Sealed Trial
 NoDisplay=true
 Terminal=false
-Exec=anitrack-signin-trial %u
-MimeType=x-scheme-handler/dev.4ndrs.anitrack.trial;
+Exec=anitrack-sealed-trial %u
+MimeType=x-scheme-handler/dev.4ndrs.anitrack.sealedtrial;

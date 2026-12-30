@@ -152,11 +152,15 @@ an in-memory database and never accesses your credentials or the network.
 cargo run --locked --release --features demo
 ```
 
-The [browser sign-in trial](docs/browser-sign-in-trial.md) lets you try
-the return from your browser with two sample accounts. It requires a
-separate development build and a local sample server.
+The [browser sign-in trial](docs/browser-sign-in-trial.md) uses a separate
+development build, a local server and two sample accounts. Compare the six
+digits before opening AniTrack from the browser. If the link fails, copy
+the encrypted response and choose **Paste sign-in response** in the app.
 
-![Account panel with the local trial sign-in button](docs/previews/browser-sign-in.png)
+![Trial showing six digits to compare and the Paste sign-in response button](docs/previews/browser-sign-in.png)
+
+[Hosted browser sign-in](docs/browser-sign-in.md) is disabled in standard
+builds. Use the manual setup below to connect your account.
 
 ## Connect to AniList
 
