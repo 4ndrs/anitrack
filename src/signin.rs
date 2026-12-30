@@ -23,7 +23,8 @@ use tokio::{
 };
 
 enum Reply {
-    Started(Result<Attempt, Failure>),
+    Started(Result<(Attempt, tokio::net::TcpListener), Failure>),
+    CallbackFailed(Failure),
     Verified(Result<Profile, Failure>),
 }
 
@@ -31,6 +32,7 @@ enum Reply {
 struct State {
     generation: u64,
     attempt: Option<Attempt>,
+    listener: Option<tokio::task::JoinHandle<()>>,
     candidate: Option<Profile>,
     profiles: Vec<Profile>,
     active: Option<i64>,
@@ -50,6 +52,9 @@ impl Trial {
         let mut state = self.state.borrow_mut();
         state.generation += 1;
         state.candidate = None;
+        if let Some(task) = state.listener.take() {
+            task.abort();
+        }
         if let Some(a) = state.attempt.take() {
             let service = self.service.clone();
             self.runtime.spawn(async move {
@@ -113,7 +118,7 @@ impl Trial {
         let Some(ui) = self.ui.upgrade() else { return };
         let app = ui.global::<App>();
         if app.get_panel() != "account" || self.state.borrow().generation != generation {
-            if let Reply::Started(Ok(a)) = reply {
+            if let Reply::Started(Ok((a, _))) = reply {
                 let service = self.service.clone();
                 self.runtime.spawn(async move {
                     service.cancel(a).await;
@@ -122,7 +127,15 @@ impl Trial {
             return;
         }
         match reply {
-            Reply::Started(Ok(attempt)) => {
+            Reply::Started(Ok((attempt, listener))) => {
+                let service = self.service.clone();
+                let tx = self.tx.clone();
+                let pending = attempt.clone();
+                self.state.borrow_mut().listener = Some(self.runtime.spawn(async move {
+                    if let Err(e) = service.receive_callback(listener, pending).await {
+                        let _ = tx.send((generation, Reply::CallbackFailed(e)));
+                    }
+                }));
                 let url = self.service.begin(&attempt);
                 app.set_match_number(attempt.number.clone().into());
                 self.state.borrow_mut().attempt = Some(attempt);
@@ -147,7 +160,9 @@ impl Trial {
             Reply::Started(Err(Failure::Retry)) => {
                 self.fail(&app, "Too many tries. Wait a minute before starting again.")
             }
-            Reply::Started(Err(e)) | Reply::Verified(Err(e)) => self.fail(&app, e.message()),
+            Reply::CallbackFailed(e) | Reply::Started(Err(e)) | Reply::Verified(Err(e)) => {
+                self.fail(&app, e.message())
+            }
         }
     }
 

@@ -1,3 +1,5 @@
+mod loopback;
+
 use crate::sync::{self, Profile};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use reqwest::{Client, StatusCode};
@@ -8,6 +10,7 @@ use ring::{
 use serde::Deserialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
 
 #[derive(Clone)]
 pub struct Attempt {
@@ -15,6 +18,7 @@ pub struct Attempt {
     pub deadline: Instant,
     id: String,
     verifier: String,
+    state: String,
 }
 
 pub enum Failure {
@@ -22,6 +26,7 @@ pub enum Failure {
     Expired,
     WrongAccount,
     Unavailable,
+    PortBusy,
 }
 
 impl Failure {
@@ -31,6 +36,9 @@ impl Failure {
             Self::Expired => "Sign-in ended. Start again to connect.",
             Self::WrongAccount => {
                 "That’s a different account. Try again with the original profile."
+            }
+            Self::PortBusy => {
+                "Couldn’t open the local sign-in port. Close any other sign-in trial and try again."
             }
             Self::Unavailable => {
                 "Couldn’t reach the local trial. Restart the preview and try again."
@@ -61,12 +69,16 @@ impl Service {
         format!("{}/api/signin/{route}", self.origin)
     }
 
-    pub async fn start(&self) -> Result<Attempt, Failure> {
+    pub async fn start(&self) -> Result<(Attempt, TcpListener), Failure> {
         #[derive(Deserialize)]
         struct Start {
             id: String,
+            state: String,
             number: String,
         }
+        let listener = TcpListener::bind(loopback::ADDRESS)
+            .await
+            .map_err(|_| Failure::PortBusy)?;
         let mut bytes = [0; 32];
         SystemRandom::new()
             .fill(&mut bytes)
@@ -87,24 +99,30 @@ impl Service {
         if !res.status().is_success() {
             return Err(Failure::Unavailable);
         }
-        let Start { id, number } = res.json().await.map_err(|_| Failure::Unavailable)?;
+        let Start { id, number, state } = res.json().await.map_err(|_| Failure::Unavailable)?;
         if id.len() != 43
             || B64.decode(&id).is_err()
+            || state.len() != 43
+            || B64.decode(&state).is_err()
             || number.len() != 6
             || !number.bytes().all(|c| c.is_ascii_digit())
         {
             return Err(Failure::Unavailable);
         }
-        Ok(Attempt {
-            id,
-            verifier,
-            number,
-            deadline,
-        })
+        Ok((
+            Attempt {
+                state,
+                id,
+                verifier,
+                number,
+                deadline,
+            },
+            listener,
+        ))
     }
 
     pub fn begin(&self, a: &Attempt) -> String {
-        format!("{}?id={}", self.url("begin"), a.id)
+        format!("{}?id={}", self.url("browser/begin"), a.id)
     }
 
     pub async fn cancel(&self, a: Attempt) {
@@ -174,6 +192,7 @@ pub(super) fn sample_attempt() -> Attempt {
         number: "123456".into(),
         id: String::new(),
         verifier: String::new(),
+        state: String::new(),
     }
 }
 

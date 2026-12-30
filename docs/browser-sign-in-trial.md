@@ -4,6 +4,13 @@ Run the sample server from [the website PR](https://github.com/4ndrs/anitrack.4n
 with `node signin/trial.ts` on Node.js 24.2 or newer. Keep it running and
 replace `PORT` below with the number it prints. Only use the sample accounts.
 
+The app reserves `127.0.0.1:49187` before opening your browser. Keep that
+port free and use the browser on the same computer. The sample provider
+returns to `/api/signin/callback` on that port. The app checks the state
+for this attempt, closes the listener and forwards the result to the local
+server in a POST body. Closing Account or canceling stops the listener.
+Both return options use this local callback.
+
 ## macOS
 
 From the desktop source tree, build a separate ad hoc signed bundle in a
@@ -44,6 +51,11 @@ The link only wakes the app. A separate proof held in memory is required for
 both paths. The trial verifies a sample identity on the same loopback server
 and discards the synthetic token. There is no live sync or credential storage.
 Quit the app and stop the server with Ctrl+C to discard the trial state.
+
+Only the simulated provider is supported. It checks a separate PKCE
+verifier before issuing a sample token. The desktop proof alone cannot
+bind a provider code to its original authorization. This trial does not
+establish whether AniList enforces PKCE.
 
 For an automated contract check against a fresh sample server, run
 

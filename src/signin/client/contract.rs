@@ -1,4 +1,4 @@
-//! Optional cross-repository test. Only use a fresh, local sample server.
+//! Loopback boundary checks and an optional cross-repository test.
 use super::{Failure, Service};
 use reqwest::header::{COOKIE, LOCATION, ORIGIN, SET_COOKIE};
 
@@ -16,9 +16,13 @@ fn sample_handoff() {
         .block_on(async {
             let service = Service::new(port).unwrap();
             for manual in [false, true] {
-                let Ok(a) = service.start().await else {
+                let Ok((a, listener)) = service.start().await else {
                     panic!("start failed")
                 };
+                let receiver = service.clone();
+                let pending = a.clone();
+                let callback =
+                    tokio::spawn(async move { receiver.receive_callback(listener, pending).await });
                 let mut url = service.begin(&a);
                 let mut cookie = String::new();
                 let mut choice =
@@ -35,7 +39,12 @@ fn sample_handoff() {
                             .form(&fields),
                         None => service.http.get(&url),
                     };
-                    let Ok(response) = request.header(COOKIE, &cookie).send().await else {
+                    let request = if url.starts_with(&service.url("browser/")) {
+                        request.header(COOKIE, &cookie)
+                    } else {
+                        request
+                    };
+                    let Ok(response) = request.send().await else {
                         panic!("sample server unavailable")
                     };
                     if let Some(value) = response.headers().get(SET_COOKIE) {
@@ -43,8 +52,15 @@ fn sample_handoff() {
                     }
                     if response.status().is_redirection() {
                         let path = response.headers()[LOCATION].to_str().unwrap();
-                        assert!(path.starts_with('/') && !path.starts_with("//"));
-                        url = format!("{}{path}", service.origin);
+                        if path.starts_with('/') && !path.starts_with("//") {
+                            url = format!("{}{path}", service.origin);
+                        } else {
+                            assert!(
+                                path.starts_with("http://127.0.0.1:49187/api/signin/callback?")
+                                    || path == service.url("browser/confirm")
+                            );
+                            url = path.into();
+                        }
                         continue;
                     }
                     assert!(
@@ -70,7 +86,9 @@ fn sample_handoff() {
                             .unwrap();
                         assert!(matches!(
                             action,
-                            "/api/signin/begin" | "/api/signin/confirm" | "/sample/authorize"
+                            "/api/signin/browser/begin"
+                                | "/api/signin/browser/confirm"
+                                | "/sample/authorize"
                         ));
                         url = format!("{}{action}", service.origin);
                         let csrf = html
@@ -99,6 +117,7 @@ fn sample_handoff() {
                     }
                 }
                 assert!(matched);
+                assert!(callback.await.unwrap().is_ok());
                 let Ok(profile) = service.redeem(a.clone(), code, Some(7)).await else {
                     panic!("verification failed")
                 };
@@ -108,13 +127,56 @@ fn sample_handoff() {
                     Err(Failure::Expired)
                 ));
             }
-            let Ok(a) = service.start().await else {
+            let Ok((a, listener)) = service.start().await else {
                 panic!("start failed")
             };
+            drop(listener);
             service.cancel(a.clone()).await;
             assert!(matches!(
                 service.redeem(a, String::new(), None).await,
                 Err(Failure::Expired)
             ));
+        });
+}
+
+#[test]
+fn malformed_callbacks_leave_the_desktop_listener_available_until_canceled() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let service = Service::new(0).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut a = super::sample_attempt();
+            a.state = "expected".into();
+            let receiver = service.clone();
+            let pending = a.clone();
+            let callback =
+                tokio::spawn(async move { receiver.receive_callback(listener, pending).await });
+            // A spurious local request must neither consume nor redirect the pending login.
+            let base = format!("http://{address}/api/signin/callback");
+            let good = format!("{base}?state={}&code=sample", a.state);
+            for req in [
+                service.http.get(format!("{base}?state=wrong&code=sample")),
+                service.http.get(format!("{good}&state={}", a.state)),
+                service.http.get(format!("{good}&error=access_denied")),
+                service.http.get(&good).header("host", "example.invalid"),
+                service.http.post(&good),
+                service.http.get(&good).header("content-length", "1"),
+            ] {
+                let Ok(response) = req.send().await else {
+                    panic!("listener unavailable")
+                };
+                assert_eq!(response.status(), 400);
+                assert!(response.headers().get(LOCATION).is_none());
+                assert_eq!(response.headers()["cache-control"], "no-store");
+            }
+
+            assert!(!callback.is_finished());
+            callback.abort();
+            assert!(callback.await.is_err());
+            assert!(tokio::net::TcpListener::bind(address).await.is_ok());
         });
 }

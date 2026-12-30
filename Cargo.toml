@@ -7,9 +7,13 @@ license = "GPL-3.0-or-later"
 
 [features]
 demo = []
-signin-trial = ["dep:ring", "dep:cc", "demo", "tokio/rt-multi-thread"]
+signin-trial = [
+    "dep:ring", "dep:cc", "dep:httparse", "demo",
+    "tokio/rt-multi-thread", "tokio/net", "tokio/io-util",
+]
 
 [dependencies]
+httparse = { version = "1", optional = true }
 ring = { version = "0.17", optional = true }
 diesel = { version = "2.2", features = ["sqlite"] }
 diesel_migrations = "2.2"
