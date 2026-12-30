@@ -67,6 +67,22 @@ AniList library and keeps the last synced list and covers available offline.
 - Check native libraries, frontend assets and bundled tools separately.
   Keep notices and the matching source archive in the release workflow.
 
+## Releases
+
+- Before preparing, tagging or resuming a release, follow
+  [Publish a version](docs/releases.md#publish-a-version). Obtain separate
+  approvals for Apple submission, draft upload and publication. Use the successful
+  **Package AniTrack** run triggered by the signed tag. Manual runs are for
+  testing only.
+- On a trusted Mac, use [scripts/release.py](scripts/release.py) to verify the
+  inputs, sign the apps and DMGs for both architectures with Developer ID, then
+  notarize and staple both DMGs. Stop if Gatekeeper rejects either image or
+  its app. Run the [upgrade and install checks](docs/releases.md#notarize-and-test)
+  in disposable macOS accounts or VMs with quarantine intact.
+- Preserve the tag build’s AppImage, vendored source, license and notices.
+  Verify the draft and public downloads against the final files before updating
+  packages. Keep signing configuration and credentials outside the repository.
+
 ## Gentoo packaging
 
 - The live ebuild lives in https://github.com/4ndrs/gentoo-overlay at
