@@ -39,6 +39,11 @@ pub fn remember(ui: &AppWindow, saved: Option<(u32, u32)>, state: PendingSize) {
     let weak = ui.as_weak();
     let timer = Timer::default();
     window.on_winit_window_event(move |window, event| {
+        if let WindowEvent::Occluded(hidden) = event
+            && let Some(ui) = weak.upgrade()
+        {
+            ui.global::<App>().set_occluded(*hidden);
+        }
         if let WindowEvent::Resized(size) = event
             // Slint hasn't processed the resize yet. The native window has
             // already changed state, including the first maximized resize.

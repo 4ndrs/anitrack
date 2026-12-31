@@ -242,7 +242,7 @@ async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
 
 pub async fn connect(
     token: &str,
-    mut report: impl FnMut(String),
+    mut report: impl FnMut(Status),
 ) -> AppResult<(Profile, storage::Snapshot)> {
     let token = token.trim();
     if token.is_empty() || token.starts_with('{') {
@@ -307,12 +307,22 @@ fn cooldown(headers: &HeaderMap, now: u64) -> u64 {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Status {
+    Message(String),
+    Progress {
+        done: usize,
+        total: usize,
+        unit: &'static str,
+    },
+}
+
 struct Api<'a> {
     endpoint: &'a str,
     client: &'a Client,
     token: &'a str,
     next: Instant,
-    report: &'a mut dyn FnMut(String),
+    report: &'a mut dyn FnMut(Status),
 }
 
 impl Api<'_> {
@@ -324,13 +334,13 @@ impl Api<'_> {
         for attempt in 0..=retries {
             let wait = self.next.saturating_duration_since(Instant::now());
             if wait >= Duration::from_secs(3) {
-                (self.report)(format!(
+                (self.report)(Status::Message(format!(
                     "Rate limited. Waiting {}s before {label}…",
                     wait.as_secs_f64().ceil()
-                ));
+                )));
             }
             sleep_until(self.next).await;
-            (self.report)(format!("Fetching {label}…"));
+            (self.report)(Status::Message(format!("Fetching {label}…")));
             eprintln!("[sync] Fetching {label}, attempt {}", attempt + 1);
             let mut request = self.client.post(self.endpoint).json(&body);
             if !self.token.is_empty() {
@@ -666,7 +676,7 @@ async fn retry_edits(
     Ok(())
 }
 
-pub async fn refresh(user: i64, full: bool, mut report: impl FnMut(String)) -> AppResult<bool> {
+pub async fn refresh(user: i64, full: bool, mut report: impl FnMut(Status)) -> AppResult<bool> {
     let key = credentials(user)?;
     let original = key.get_password()?;
     let account = checked_account(user, original.clone())?;
@@ -746,8 +756,8 @@ pub async fn refresh(user: i64, full: bool, mut report: impl FnMut(String)) -> A
     storage::apply(user_id, &changes)?;
     let mut missing = storage::missing_covers(user_id)?;
     if !missing.is_empty() {
-        report(format!("Fetching {} missing covers…", missing.len()));
-        if fetch_covers(&client, &mut missing).await > 0 {
+        report(Status::Message("Loading covers…".into()));
+        if fetch_covers(&client, &mut missing, report).await > 0 {
             storage::save_covers(user_id, &missing)?;
             return Ok(true);
         }
@@ -757,19 +767,47 @@ pub async fn refresh(user: i64, full: bool, mut report: impl FnMut(String)) -> A
 
 const COVER_CONCURRENCY: usize = 6;
 
-async fn fetch_covers(client: &Client, entries: &mut [Entry]) -> usize {
+async fn fetch_covers(
+    client: &Client,
+    entries: &mut [Entry],
+    mut report: impl FnMut(Status),
+) -> usize {
     let jobs = entries
         .iter_mut()
-        .filter(|e| e.cover_data.is_none() && e.cover_url.is_some())
-        .map(|entry| async move {
-            entry.cover_data = download_cover(client, entry.cover_url.as_deref()?).await;
-            entry.cover_data.as_ref().map(|_| ())
-        });
-    stream::iter(jobs)
-        .buffer_unordered(COVER_CONCURRENCY)
-        .filter_map(std::future::ready)
-        .count()
-        .await
+        .filter(|e| e.cover_data.is_none())
+        .filter_map(|e| Some((e.cover_url.as_deref()?, &mut e.cover_data)))
+        .collect::<Vec<_>>();
+    let total = jobs.len();
+    if total == 0 {
+        return 0;
+    }
+    let mut pending = stream::iter(jobs)
+        .map(|(url, data)| async move {
+            *data = download_cover(client, url).await;
+            data.is_some()
+        })
+        .buffer_unordered(COVER_CONCURRENCY);
+    // Count finished requests, including missing images, but only persist successes.
+    // Keep a large library from flooding the UI with individual cover events.
+    let stride = total.div_ceil(100);
+    let mut progress = |done| {
+        report(Status::Progress {
+            done,
+            total,
+            unit: "cover",
+        })
+    };
+    progress(0);
+    let mut saved = 0;
+    let mut done = 0;
+    while let Some(downloaded) = pending.next().await {
+        saved += usize::from(downloaded);
+        done += 1;
+        if done == total || done % stride == 0 {
+            progress(done);
+        }
+    }
+    saved
 }
 
 pub async fn download_cover(client: &Client, url: &str) -> Option<String> {
@@ -931,13 +969,18 @@ fn plan(
 
 async fn fetch_details(api: &mut Api<'_>, needed: &[Record]) -> AppResult<Vec<Entry>> {
     let mut updates = Vec::new();
+    let total = needed.len();
+    if total > 0 {
+        (api.report)(Status::Progress {
+            done: 0,
+            total,
+            unit: "title",
+        });
+    }
     for batch in needed.chunks(50) {
         let ids: Vec<_> = batch.iter().map(|r| r.media_id).collect();
         let response = api
-            .request(
-                &format!("details for {} titles", ids.len()),
-                json!({"query":DETAILS,"variables":{"ids":ids}}),
-            )
+            .request("details", json!({"query":DETAILS,"variables":{"ids":ids}}))
             .await?;
         let media = response["data"]["Page"]["media"]
             .as_array()
@@ -949,6 +992,11 @@ async fn fetch_details(api: &mut Api<'_>, needed: &[Record]) -> AppResult<Vec<En
                 .ok_or("Incomplete anime details")?;
             updates.push(entry_from_media(record, item)?);
         }
+        (api.report)(Status::Progress {
+            done: updates.len(),
+            total,
+            unit: "title",
+        });
     }
     Ok(updates)
 }
@@ -1392,6 +1440,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn detail_progress_counts_complete_batches_including_the_last_partial_batch() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for mut socket in listener.incoming().take(2).map(Result::unwrap) {
+                let request = read_request(&socket);
+                let media: Vec<_> = request["variables"]["ids"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| json!({"id":id,"title":{"romaji":"Example"}}))
+                    .collect();
+                let body = json!({"data":{"Page":{"media":media}}});
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nX-RateLimit-Limit: 60\r\nConnection: close\r\n\r\n{body}"
+                )
+                .unwrap();
+            }
+        });
+        let needed: Vec<_> = (1..=53)
+            .map(|id| Record {
+                id,
+                media_id: id,
+                progress: 0,
+                status: "PLANNING".into(),
+                fields: Default::default(),
+            })
+            .collect();
+        let mut counts = Vec::new();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = Client::builder().no_proxy().build().unwrap();
+                let mut api = Api {
+                    endpoint: &endpoint,
+                    token: "",
+                    client: &client,
+                    next: Instant::now(),
+                    report: &mut |status| {
+                        if let Status::Progress { done, total, unit } = status {
+                            counts.push((done, total, unit));
+                        }
+                    },
+                };
+                assert_eq!(fetch_details(&mut api, &needed).await.unwrap().len(), 53);
+            });
+        server.join().unwrap();
+        assert_eq!(
+            counts,
+            [(0, 53, "title"), (50, 53, "title"), (53, 53, "title")]
+        );
+    }
+
+    #[test]
     fn missing_covers_download_together_and_cached_covers_are_skipped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1430,13 +1535,24 @@ pub(crate) mod tests {
             .unwrap()
             .block_on(async {
                 let client = Client::builder().no_proxy().build().unwrap();
+                let mut progress = Vec::new();
                 let count = tokio::time::timeout(
                     Duration::from_secs(5),
-                    fetch_covers(&client, &mut entries),
+                    fetch_covers(&client, &mut entries, |s| progress.push(s)),
                 )
                 .await
                 .unwrap();
                 assert_eq!(count, COVER_CONCURRENCY);
+                assert_eq!(
+                    progress,
+                    (0..=COVER_CONCURRENCY)
+                        .map(|done| Status::Progress {
+                            done,
+                            total: COVER_CONCURRENCY,
+                            unit: "cover"
+                        })
+                        .collect::<Vec<_>>()
+                );
             });
         server.join().unwrap();
         assert_eq!(entries[0].cover_data.as_deref(), Some("cached"));

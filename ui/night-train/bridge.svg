@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="540" height="220" viewBox="0 0 540 220">
+  <defs>
+    <linearGradient id="fade">
+      <stop stop-color="#0b1622" />
+      <stop offset=".22" stop-color="#0b1622" stop-opacity="0" />
+      <stop offset=".78" stop-color="#0b1622" stop-opacity="0" />
+      <stop offset="1" stop-color="#0b1622" />
+    </linearGradient>
+    <g id="tree">
+      <path d="M0 0l-6 10h3l-6 9h4l-7 12h24L5 19h4l-6-9h3Z" fill="#0b1c31" />
+    </g>
+  </defs>
+  <path d="M0 151h540v7H0zM128 158h13l-2 26h-9zm88 0h13l-2 20h-9zm88 0h13l-2 22h-9zm88 0h13l-2 28h-9z" fill="#0a1828" />
+  <path d="M0 159L111 187 224 216H0zm540-17L392 182 307 216h233" fill="#0b1622" />
+  <g transform="translate(69 145.5) rotate(0) scale(1.348)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(511 133.5) rotate(0) scale(1.668)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(25 129.5) rotate(0) scale(1.7)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(431 168.5) rotate(0) scale(1.028)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(98 168) rotate(0) scale(1.116)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(473 147.5) rotate(0) scale(1.364)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(111 167.5) rotate(0) scale(1.012)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(502 131) rotate(0) scale(1.596)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(98 160) rotate(0) scale(1.116)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(411 179.5) rotate(0) scale(0.868)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(66 146) rotate(0) scale(1.372)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(460 159) rotate(0) scale(1.26)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(26 122) rotate(0) scale(1.692)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(520 126) rotate(0) scale(1.74)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(25 126.5) rotate(0) scale(1.7)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(432 168) rotate(0) scale(1.036)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(65 148.5) rotate(0) scale(1.38)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(418 176) rotate(0) scale(0.924)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(126 179) rotate(0) scale(0.892)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(512 131) rotate(0) scale(1.676)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(78 156) rotate(0) scale(1.276)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(502 138) rotate(0) scale(1.596)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(65 144.5) rotate(0) scale(1.38)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(457 159.5) rotate(0) scale(1.236)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(20 123) rotate(0) scale(1.74)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(425 175.5) rotate(0) scale(0.98)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(98 166) rotate(0) scale(1.116)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(457 153.5) rotate(0) scale(1.236)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(116 168) rotate(0) scale(0.972)">
+    <use xlink:href="#tree" />
+  </g>
+  <g transform="translate(481 140.5) rotate(0) scale(1.428)">
+    <use xlink:href="#tree" />
+  </g>
+  <rect width="540" height="220" fill="url(#fade)" />
+</svg>

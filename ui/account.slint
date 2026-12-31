@@ -243,7 +243,7 @@ export component Account inherits Rectangle {
             if (!App.connected && !App.has-profile) || App.switching: Connect { active: root.active; }
             if !App.switching && (App.error != "" || App.message != ""): Copy {
                 color: App.error != "" ? #ff879b : #91a8bd;
-                text: App.error != "" ? App.error : App.message;
+                text: App.error != "" ? App.error : App.status-text;
                 font-size: 14px;
             }
             if !App.switching && !App.demo: VerticalLayout {
