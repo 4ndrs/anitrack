@@ -265,7 +265,7 @@ export component Account inherits Rectangle {
             }
             if !App.signin-trial && !App.switching && (App.error != "" || App.message != ""): Copy {
                 color: App.error != "" ? #ff879b : #91a8bd;
-                text: App.error != "" ? App.error : App.message;
+                text: App.error != "" ? App.error : App.status-text;
                 font-size: 14px;
             }
             if !App.switching && !App.demo && root.stage == "": VerticalLayout {

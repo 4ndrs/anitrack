@@ -530,6 +530,107 @@ fn startup_only_offers_to_retry_pending_edits_for_the_matching_account() {
 }
 
 #[test]
+fn first_sync_replaces_the_empty_state_until_failure_or_success() {
+    let (mut app, mut jobs) = OffscreenApp::starting();
+    let empty = || Snapshot {
+        entries: vec![],
+        owner: Some(7),
+        pending: vec![],
+        last_sync: None,
+    };
+    let profile = crate::sync::Profile {
+        id: Some(7),
+        name: Some("Evening Post".into()),
+        avatar_url: None,
+    };
+    app.desktop.receive(Event::LibraryLoaded(Ok(empty())));
+    let profiles = |last_sync| {
+        Event::Profiles(vec![crate::storage::SavedProfile {
+            user_id: 7,
+            name: profile.name.clone(),
+            last_sync,
+            titles: 0,
+            pending: 0,
+        }])
+    };
+    app.desktop.receive(profiles(None));
+    app.desktop
+        .receive(Event::AccountRestored(Some(profile.clone())));
+    app.app().invoke_select_tab(1);
+    app.app().invoke_sync_list();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+    use crate::sync::Status;
+    app.desktop
+        .receive(Event::Status(Status::Message("Fetching details…".into())));
+    app.desktop.receive(Event::Status(Status::Progress {
+        done: 100,
+        total: 250,
+        unit: "title",
+    }));
+    app.settle();
+    assert!(
+        app.app().get_empty_title().is_empty(),
+        "first sync still says nothing here"
+    );
+    assert_eq!(app.app().get_sync_count(), "100 of 250 titles");
+    assert_eq!(app.app().get_sync_fraction(), 0.4);
+    app.capture("first-sync");
+    assert_eq!(app.app().get_tab(), 1);
+    assert_eq!(app.tab_placeholders(), crate::TABS.len());
+    // Restrict the comparison to the train, outside the sky and reflections.
+    let before = app.region(300..980, 530..549);
+    app.frame(550);
+    assert!(
+        before != app.region(300..980, 530..549),
+        "train should move"
+    );
+    app.app().invoke_select_tab(0);
+    assert_eq!(app.app().get_tab(), 0);
+    app.app().set_occluded(true);
+    app.settle();
+    let still = app.region(200..1080, 325..690);
+    app.frame(550);
+    assert!(still == app.region(200..1080, 325..690));
+    app.app().set_occluded(false);
+    app.desktop
+        .receive(Event::Status(Status::Message("Loading covers…".into())));
+    app.desktop.receive(Event::Status(Status::Progress {
+        done: 2,
+        total: 20,
+        unit: "cover",
+    }));
+    app.resize(PhysicalSize::new(480, 480));
+    app.settle();
+    app.capture("first-sync-small");
+    assert_eq!(app.app().get_sync_count(), "2 of 20 covers");
+    assert_eq!(app.app().get_sync_fraction(), 0.1);
+    app.desktop.receive(Event::Synced(
+        Err("offline".into()),
+        Ok(empty()),
+        Some(profile.clone()),
+    ));
+    app.settle();
+    assert!(!app.app().get_empty_title().is_empty());
+    assert!(app.app().get_sync_count().is_empty());
+    assert!(!app.app().get_show_train());
+    assert!(app.app().get_can_sync());
+    app.app().invoke_sync_list();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+    assert!(app.app().get_show_train());
+    // The worker publishes profile metadata before the new snapshot.
+    app.desktop.receive(profiles(cached_list().last_sync));
+    assert!(
+        app.app().get_show_train(),
+        "waiting for the synced snapshot"
+    );
+    app.desktop
+        .receive(Event::Synced(Ok(true), Ok(cached_list()), Some(profile)));
+    assert!(!app.app().get_show_train());
+    app.settle();
+    assert!(app.app().get_rows().row_count() > 0);
+}
+
+#[test]
 fn startup_fast_cache_stays_visible_through_account_restore_and_failed_sync() {
     let (mut app, mut jobs) = OffscreenApp::starting();
     let profile = crate::sync::Profile {
@@ -560,6 +661,15 @@ fn startup_fast_cache_stays_visible_through_account_restore_and_failed_sync() {
     assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
     app.settle();
     assert!(library == app.region(48..1232, 192..780));
+    assert!(!app.app().get_show_train());
+    app.desktop
+        .receive(Event::Status(crate::sync::Status::Progress {
+            done: 50,
+            total: 80,
+            unit: "title",
+        }));
+    assert!(app.app().get_status_text().contains("50 of 80 titles"));
+    assert!(app.app().get_rows().row_count() > 0);
     app.desktop.receive(Event::Synced(
         Err("offline".into()),
         Err("read failed".into()),

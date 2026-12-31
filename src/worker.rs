@@ -65,7 +65,7 @@ pub enum Event {
     WindowSize(Option<(u32, u32)>),
     LibraryLoaded(AppResult<Snapshot>),
     AccountRestored(Option<Profile>),
-    Status(String),
+    Status(sync::Status),
     Connected(AppResult<Profile>),
     Synced(AppResult<bool>, AppResult<Snapshot>, Option<Profile>),
     Uploaded(Weak<Edit>, AppResult<Option<ProgressResult>>),

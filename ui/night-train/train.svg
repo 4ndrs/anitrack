@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="244" height="22" viewBox="0 0 244 22">
+  <defs>
+    <linearGradient id="trail">
+      <stop stop-color="#effaff" />
+      <stop offset="1" stop-color="#effaff" stop-opacity="0" />
+    </linearGradient>
+    <g id="wagon">
+      <rect x="0" y="0" width="60" height="15" rx="2" fill="#bed6e9" />
+      <rect x="0" y="10" width="60" height="3" fill="#37aeeb" />
+      <path d="M1 3h58v6H1z" fill="#22415c" />
+      <path d="M3 4h6v4H3zm9 0h6v4h-6zm9 0h6v4h-6zm9 0h6v4h-6zm9 0h6v4h-6zm9 0h7v4h-7z" fill="#ffe1a3" />
+      <path d="M13 0v-2h15v2m13 0v-2h8v2" fill="#6693bc" />
+    </g>
+  </defs>
+  <g transform="translate(0 2) rotate(0) scale(1)">
+    <use xlink:href="#wagon" />
+    <use xlink:href="#wagon" x="62" />
+    <use xlink:href="#wagon" x="124" />
+    <path d="M181 0h5q6 0 10 5l7 8v2h-22" fill="#bed6e9" />
+    <path d="M187 3h7l5 6h-12" fill="#183653" />
+    <path d="M182 10h17v3h-17" fill="#37aeeb" />
+    <path d="M199 11l42-4v12l-42-5" fill="url(#trail)" opacity=".55" />
+    <circle cx="201" cy="12" r="2" fill="#fff9cd" />
+  </g>
+</svg>

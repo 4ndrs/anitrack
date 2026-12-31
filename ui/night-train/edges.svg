@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="220" viewBox="0 0 540 220">
+  <defs>
+    <linearGradient id="f">
+      <stop offset="0" stop-color="#0b1622" stop-opacity="1" />
+      <stop offset="0.2" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.4" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.6" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.8" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="1" stop-color="#0b1622" stop-opacity="1" />
+    </linearGradient>
+    <linearGradient id="v" x2="0" y2="1">
+      <stop offset="0" stop-color="#0b1622" stop-opacity="1" />
+      <stop offset="0.125" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.25" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.375" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.5" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.625" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.75" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="0.875" stop-color="#0b1622" stop-opacity=".0" />
+      <stop offset="1" stop-color="#0b1622" stop-opacity="1" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="540" height="220" rx="0" fill="url(#f)" opacity="1" />
+  <rect x="0" y="0" width="540" height="220" rx="0" fill="url(#v)" opacity="1" />
+</svg>

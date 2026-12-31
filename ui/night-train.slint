@@ -1,0 +1,91 @@
+import { App } from "types.slint";
+
+component Landscape inherits Rectangle {
+    // All layers use the same 540 × 220 coordinate system. Sample elapsed
+    // time at redraws so the speed is independent of the display frame rate.
+    private property <duration> start;
+    init => { start = animation-tick(); }
+    private property <float> seconds: App.occluded ? 0 : (animation-tick() - start) / 1s;
+    private property <length> unit: self.width / 540;
+    private property <float> comet: mod(seconds / 7.6, 1);
+    height: 220 * unit;
+    clip: true;
+
+    Image { width: 100%; height: 100%; source: @image-url("night-train/landscape.svg"); }
+    Image {
+        source: @image-url("night-train/stars.svg");
+        width: 100%;
+        height: 100%;
+        opacity: 0.62 + 0.34 * sin(root.seconds * 138deg);
+    }
+    Image {
+        source: @image-url("night-train/comet.svg");
+        width: 80 * root.unit;
+        height: 31 * root.unit;
+        x: (390 - 230 * root.comet) * root.unit;
+        y: (8 + 86 * root.comet) * root.unit;
+        opacity: max(0, 1 - abs(root.comet - 0.52) * 5);
+    }
+    Image {
+        source: @image-url("night-train/reflections.svg");
+        width: 100%;
+        height: 100%;
+        x: 4 * root.unit * sin(root.seconds * 63deg);
+        opacity: 0.7 + 0.24 * sin(root.seconds * 97deg);
+    }
+    Image {
+        source: @image-url("night-train/train.svg");
+        // Start on the bridge. Wrap only once the train is offscreen.
+        x: (mod(root.seconds * 56 + 373, 755) - 214) * root.unit;
+        y: 134 * root.unit;
+        width: 244 * root.unit;
+        height: 22 * root.unit;
+    }
+    Image { width: 100%; height: 100%; source: @image-url("night-train/bridge.svg"); }
+    Image { width: 100%; height: 100%; source: @image-url("night-train/edges.svg"); }
+}
+
+export component FirstSync inherits Rectangle {
+    scene := Landscape {
+        width: min(root.width, 780px, (root.height - 86px) * 540 / 220);
+        y: (root.height - self.height - 68px) / 2;
+    }
+    Rectangle {
+        width: min(root.width, 380px);
+        height: 64px;
+        y: scene.y + scene.height + 8px;
+        Text {
+            y: 0px;
+            x: 0px;
+            width: parent.width - count.width - 6px;
+            height: 40px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            font-size: 15px;
+            font-weight: 600;
+            color: #dce9f5;
+            text: App.message;
+        }
+        count := Text {
+            x: parent.width - self.width;
+            y: 0px;
+            height: 40px;
+            vertical-alignment: center;
+            font-size: 14px;
+            color: #a6bad1;
+            text: App.sync-count;
+        }
+        if App.sync-count != "": Rectangle {
+            y: 48px;
+            height: 6px;
+            border-radius: 3px;
+            background: #253449;
+            Rectangle {
+                x: 0px;
+                width: parent.width * App.sync-fraction;
+                border-radius: 3px;
+                background: #66c9ff;
+            }
+        }
+    }
+}

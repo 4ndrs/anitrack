@@ -7,7 +7,7 @@ use crate::{
     editor::{self, Editor, Intent},
     library::{Library, next_episode},
     storage::{self, AppResult, Entry},
-    sync::{Failure, Profile},
+    sync::{Failure, Profile, Status},
     tab_index,
     worker::{Event, Job, Link, LocalAction, Snapshot},
 };
@@ -470,6 +470,11 @@ impl Session {
         }
         if self.send(app, Job::Sync(app.get_full())) {
             app.set_busy(true);
+            app.set_error(Default::default());
+            // Profile metadata can arrive before the list. Keep the scene until Synced.
+            app.set_show_train(
+                app.get_library_ready() && app.get_first_sync() && app.get_title_count() == 0,
+            );
             app.set_message("Syncing your list…".into());
             self.permissions(app);
         }
@@ -531,7 +536,14 @@ impl Session {
             }
             Event::LibraryLoaded(snapshot) => self.load_library(windows, snapshot),
             Event::AccountRestored(profile) => self.restore_account(windows, profile),
-            Event::Status(status) if !self.connecting => app.set_message(status.into()),
+            Event::Status(status) if !self.connecting => match status {
+                Status::Message(text) => app.set_message(text.into()),
+                Status::Progress { done, total, unit } => {
+                    let suffix = if total == 1 { "" } else { "s" };
+                    app.set_sync_count(format!("{done} of {total} {unit}{suffix}").into());
+                    app.set_sync_fraction(done as f32 / total as f32);
+                }
+            },
             Event::Connected(result) => {
                 let browser = app.get_signin_stage() == "saving";
                 if browser {
@@ -570,6 +582,9 @@ impl Session {
                 self.permissions(app);
             }
             Event::Synced(result, snapshot, profile) => {
+                app.set_show_train(false);
+                app.set_sync_count(Default::default());
+                app.set_sync_fraction(0.0);
                 self.load_library(windows, snapshot);
                 self.restore_account(windows, profile);
                 if !self.library_failure(app, &result) {

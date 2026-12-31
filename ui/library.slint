@@ -1,5 +1,6 @@
 import { App, Anime, LibraryState } from "types.slint";
 import { Action, Press, Field, Page } from "controls.slint";
+import { FirstSync } from "night-train.slint";
 
 component Header inherits Rectangle {
     in property <bool> show-status;
@@ -37,7 +38,7 @@ component Header inherits Rectangle {
         wrap: word-wrap;
         font-size: 12px;
         color: App.panel == "" && App.error != "" ? #ff879b : #a3b6c9;
-        text: App.panel == "" && App.error != "" ? App.error : App.message;
+        text: App.panel == "" && App.error != "" ? App.error : App.status-text;
     }
     account := Action {
         x: sync.x - root.gap - self.width;
@@ -49,7 +50,7 @@ component Header inherits Rectangle {
     sync := Action {
         // Leave room for the window's close button.
         x: parent.width - root.inset - 32px - root.gap - self.width;
-        label: App.needs-reconnect ? "Reconnect" : "Sync list";
+        label: App.needs-reconnect ? "Reconnect" : App.show-train ? "Syncing…" : "Sync list";
         primary: true;
         enabled: App.needs-reconnect ? App.panel == "" && !App.busy && !App.sending && App.editing-id == 0 : App.can-sync;
         clicked => {
@@ -126,7 +127,7 @@ component StatusTab inherits Press {
         font-size: 11px;
         font-weight: 700;
         color: #71869b;
-        visible: App.library-ready;
+        visible: App.library-ready && !root.show-placeholder;
         text: App.counts[root.index];
     }
     if root.show-placeholder: Rectangle {
@@ -364,16 +365,15 @@ export component Library inherits Rectangle {
     public function turn-page(delta: int) { list.turn-page(delta); }
 
     public function focus-search() {
-        root.scroll-to-top();
-        search.focus();
+        if !App.show-train { root.scroll-to-top(); search.focus(); }
     }
 
-    Header { y: 0px; show-status: !root.loading || root.delayed; }
+    Header { y: 0px; show-status: !App.show-train && (!root.loading || root.delayed); }
     list := Page {
         y: 72px;
         height: parent.height - self.y;
         active: App.panel == "";
-        extent: root.loading ? self.height : root.grid-top + (App.rows.length == 0 ? 160px :
+        extent: root.loading || App.show-train ? self.height : root.grid-top + (App.rows.length == 0 ? 160px :
             ceil(App.rows.length / root.columns) * root.stride - (root.narrow ? 25px : 38px)) + root.top;
 
         Text {
@@ -401,12 +401,20 @@ export component Library inherits Rectangle {
             y: root.tabs-top + 95px;
             height: 22px;
             vertical-alignment: center;
+            visible: !App.show-train;
             text: "Search";
             font-size: 15px;
             font-weight: 700;
             color: #b5c5d5;
         }
+        if App.show-train: FirstSync {
+            x: root.inset;
+            y: root.tabs-top + 60px;
+            width: root.content;
+            height: list.height - self.y;
+        }
         search := Field {
+            visible: !App.show-train;
             x: root.inset;
             y: root.tabs-top + 127px;
             width: min(300px, root.content - 100px);
@@ -427,7 +435,7 @@ export component Library inherits Rectangle {
             vertical-alignment: center;
             font-size: 12px;
             color: #71869b;
-            visible: App.library-ready;
+            visible: App.library-ready && !App.show-train;
             text: App.rows.length == 1 ? "1 title" : "\{App.rows.length} titles";
         }
         if App.empty-title != "": Rectangle {
@@ -476,14 +484,14 @@ export component Library inherits Rectangle {
         // Keep the tabs in the same scroll surface so wheel and swipe still
         // move the list when the pointer is over the pinned row.
         Tabs {
-            show-placeholders: root.show-placeholders;
+            show-placeholders: root.show-placeholders || App.show-train;
             x: root.inset;
             y: max(root.tabs-top, -list.offset);
             width: root.content;
             compact: root.compact;
             gap: root.narrow ? 8px : 14px;
         }
-        FindButton {
+        if !App.show-train: FindButton {
             x: root.inset + root.content - self.width;
             y: max(root.heading-center, -list.offset + 28px) - self.height / 2;
             compact: root.compact;
