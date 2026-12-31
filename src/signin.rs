@@ -62,6 +62,7 @@ impl Candidate {
 }
 
 enum Reply {
+    BrowserFailed,
     Started(Result<Box<Attempt>, Failure>),
     Verified(Result<Candidate, &'static str>),
 }
@@ -175,6 +176,20 @@ impl SignIn {
         }));
     }
 
+    fn launch_browser(&self, generation: u64, open: impl FnOnce() -> bool + Send + 'static) {
+        // A foreground browser may block until it exits. Neither Slint nor
+        // shutdown of the sign-in runtime should wait for it.
+        let tx = self.tx.clone();
+        let launch = std::thread::Builder::new().spawn(move || {
+            if !open() {
+                let _ = tx.send((generation, Reply::BrowserFailed));
+            }
+        });
+        if launch.is_err() {
+            let _ = self.tx.send((generation, Reply::BrowserFailed));
+        }
+    }
+
     fn receive(&self, generation: u64, reply: Reply) {
         let Some(ui) = self.ui.upgrade() else { return };
         let app = ui.global::<App>();
@@ -207,7 +222,10 @@ impl SignIn {
                     }
                 }
                 app.set_signin_stage("waiting".into());
-                if webbrowser::open(&url).is_err() {
+                self.launch_browser(generation, move || webbrowser::open(&url).is_ok());
+            }
+            Reply::BrowserFailed => {
+                if app.get_signin_stage() == "waiting" {
                     self.fail(
                         &app,
                         "Couldn’t open your browser. Check the default browser and retry.",
@@ -549,11 +567,12 @@ fn explicit_paste_and_app_link_share_one_attempt() {
 }
 
 #[test]
-fn desktop_only_queues_a_confirmed_current_account_and_never_queues_sync() {
+fn desktop_confirms_the_current_attempt_before_manual_first_sync_and_editing() {
     use crate::{
         sync,
         worker::{Event, Job, Snapshot},
     };
+    use slint::Model;
     let _platform = crate::headless::setup_controller_test();
     let (send, mut jobs) = mpsc::unbounded_channel();
     let (ui, desktop) = Desktop::build(crate::Session::live(send)).unwrap();
@@ -604,10 +623,103 @@ fn desktop_only_queues_a_confirmed_current_account_and_never_queues_sync() {
     assert!(candidate.profile() == &profile);
     assert!(guard.upgrade().is_some());
     app.invoke_accept_signin();
+    // The worker emits the new library and saved profiles before Connected.
     load(Some(7));
+    let profiles = |last_sync: Option<String>| {
+        Event::Profiles(vec![
+            crate::storage::SavedProfile {
+                user_id: 7,
+                name: profile.name.clone(),
+                titles: i64::from(last_sync.is_some()),
+                last_sync,
+                pending: 0,
+            },
+            crate::storage::SavedProfile {
+                user_id: 8,
+                name: Some("Summer Letters".into()),
+                titles: 1,
+                last_sync: None,
+                pending: 1,
+            },
+        ])
+    };
+    desktop.receive(profiles(None));
     desktop.receive(Event::Connected(Ok(profile.clone())));
     assert!(guard.upgrade().is_none());
     assert!(app.get_signin_stage().is_empty());
     assert_eq!(app.get_account_name(), "Evening Post");
     assert!(jobs.try_recv().is_err());
+    let other = app.get_other_profiles().row_data(0).unwrap();
+    assert_eq!(other.name, "Summer Letters");
+    assert_eq!(other.summary, "1 title · 1 pending");
+    app.invoke_close();
+    assert!(app.get_can_sync());
+    app.invoke_sync_list();
+    assert!(matches!(jobs.try_recv(), Ok(Job::Sync(false))));
+    assert!(app.get_show_train());
+
+    let (entry, fields) = crate::fixtures::library()
+        .into_iter()
+        .find(|(entry, _)| entry.status == "COMPLETED")
+        .unwrap();
+    let id = entry.id;
+    let last_sync = Some("Last synced 2026-01-01 10:00:00 UTC".into());
+    desktop.receive(profiles(last_sync.clone()));
+    desktop.receive(Event::Synced(
+        Ok(true),
+        Ok(Snapshot {
+            entries: vec![entry],
+            owner: Some(7),
+            pending: vec![],
+            last_sync,
+        }),
+        Some(profile.clone()),
+    ));
+    assert!(!app.get_show_train());
+    assert!(!app.get_first_sync());
+    assert_eq!(app.get_title_count(), 1);
+    app.invoke_open("editor".into(), id);
+    let Ok(Job::Fields(ticket, 7, requested)) = jobs.try_recv() else {
+        panic!("expected editor fields for the confirmed account");
+    };
+    assert_eq!(requested, id);
+    let editor = desktop.child(crate::View::Editor).unwrap();
+    let draft = editor.global::<App>();
+    assert!(draft.get_loading_fields());
+    desktop.receive(Event::Fields(ticket, id, Ok(fields)));
+    assert!(!draft.get_loading_fields());
+    assert_eq!(draft.get_draft_notes(), "Watch again on a rainy weekend.");
+}
+
+#[test]
+fn browser_launch_failures_only_affect_the_waiting_attempt() {
+    let _platform = crate::headless::setup_controller_test();
+    let (send, _jobs) = mpsc::unbounded_channel();
+    let (ui, desktop) = Desktop::build(crate::Session::live(send)).unwrap();
+    ui.set_offscreen(true);
+    desktop.receive(crate::worker::Event::AccountRestored(None));
+    let (flow, mut rx) = attach(&ui, desktop, Service::live([1; 32]).unwrap()).unwrap();
+    let app = ui.global::<App>();
+    app.invoke_open("account".into(), 0);
+    app.set_signin_stage("waiting".into());
+    let generation = flow.state.borrow().generation;
+    let ui_thread = std::thread::current().id();
+    flow.launch_browser(generation, move || std::thread::current().id() == ui_thread);
+    let (id, failure) = flow.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("browser launch must run off the UI thread")
+            .unwrap()
+    });
+    app.set_signin_stage("checking".into());
+    flow.receive(id, failure);
+    assert_eq!(app.get_signin_stage(), "checking");
+    app.invoke_cancel_signin();
+    app.set_signin_stage("waiting".into());
+    flow.receive(generation, Reply::BrowserFailed);
+    assert_eq!(app.get_signin_stage(), "waiting");
+    let current = flow.state.borrow().generation;
+    flow.receive(current, Reply::BrowserFailed);
+    assert!(app.get_signin_stage().is_empty());
+    assert!(app.get_signin_notice().contains("browser"));
 }

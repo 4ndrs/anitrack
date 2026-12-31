@@ -26,8 +26,10 @@ may retain encrypted copies.
 
 AniTrack checks the response and asks AniList directly for your username.
 Only **Confirm account** saves access in the OS credential store.
-Reconnect requires the same account ID. **Sync list** remains a separate
-step. Canceling, closing Account, changing profiles or quitting discards
+Browser reconnection requires the same account ID. The manual token form
+also accepts a different account and opens its profile. Pending edits stay
+with their original profile. **Sync list** remains a separate step.
+Canceling, closing Account, changing profiles or quitting discards
 an unconfirmed sign-in. Canceling locally cannot revoke access already
 granted. Review or revoke it in [AniList settings](https://anilist.co/settings/apps).
 

@@ -9,6 +9,7 @@ use tokio::time::{Instant, sleep_until};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
+    DiscoveryIncomplete,
     Unauthorized,
     WrongAccount,
     Timeout,
@@ -21,6 +22,7 @@ pub enum Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::DiscoveryIncomplete => "Couldn’t check saved logins at startup. Unlock your credential store and restart AniTrack.",
             Self::Unauthorized => "AniList access expired or was revoked.",
             Self::Timeout => "AniList timed out. Try again later.",
             Self::Offline => "Couldn’t reach AniList. Check your connection.",
@@ -336,7 +338,7 @@ impl VerifiedSignin {
         self.confirm_with(expected, current, |id| {
             // Startup resolves the legacy slot. Retrying discovery here could
             // change the active library before the confirmation transaction.
-            let legacy = storage::legacy_slot()?.ok_or("Credential discovery incomplete")?;
+            let legacy = storage::legacy_slot()?.ok_or(Failure::DiscoveryIncomplete)?;
             credentials_in_slot(id, Some(legacy))
         })
     }

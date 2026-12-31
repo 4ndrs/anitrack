@@ -571,6 +571,7 @@ impl Session {
                     Err(error) => {
                         // Rejecting a new token does not invalidate the current account.
                         let message = match error.downcast_ref::<Failure>() {
+                            Some(failure @ Failure::DiscoveryIncomplete) => failure.to_string(),
                             _ if browser => "Couldn’t save this sign-in. Check the active profile and credential store, then retry.".to_owned(),
                             Some(Failure::Unauthorized) => "AniList rejected this token. Authorize again and paste the new token.".to_owned(),
                             Some(failure) => failure.to_string(),
@@ -1271,6 +1272,27 @@ mod tests {
         search.invoke_preview(42);
         assert!(search.get_selected().listed && !search.get_selected().local);
         find
+    }
+
+    #[test]
+    fn browser_signin_requires_a_restart_after_failed_credential_discovery() {
+        let (ui, desktop, _jobs) = session();
+        let app = ui.global::<App>();
+        app.invoke_open("account".into(), 0);
+        app.set_signin_stage("saving".into());
+        // A fresh in-memory database has no discovery result. Confirmation
+        // must stop before accessing the OS credential store.
+        assert_eq!(storage::legacy_slot().unwrap(), None);
+        let error = crate::sync::sample_signin(Profile {
+            name: Some("Summer Letters".into()),
+            ..profile(8)
+        })
+        .confirm(Some(7), || true)
+        .err()
+        .unwrap();
+        desktop.receive(Event::Connected(Err(error)));
+        assert!(app.get_error().contains("restart AniTrack"));
+        assert_eq!(desktop.signin_owner(), Some(7));
     }
 
     #[test]
