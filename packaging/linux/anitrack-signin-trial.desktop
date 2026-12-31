@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AniTrack Sealed Trial
+NoDisplay=true
+Terminal=false
+Exec=anitrack-sealed-trial %u
+MimeType=x-scheme-handler/dev.4ndrs.anitrack.sealedtrial;

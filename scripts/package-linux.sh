@@ -31,6 +31,11 @@ bin=target/release/anitrack
 app="$stage/AniTrack.AppDir"
 install -Dm755 "$bin" "$app/usr/bin/anitrack"
 install -Dm644 packaging/linux/anitrack.desktop "$app/anitrack.desktop"
+if [[ -n ${ANITRACK_SIGNIN_PUBLIC_KEY:-} ]]; then
+    sed 's/^Exec=anitrack$/Exec=anitrack %u/' packaging/linux/anitrack.desktop > "$app/anitrack.desktop"
+    grep -Fxq 'Exec=anitrack %u' "$app/anitrack.desktop"
+    echo 'MimeType=x-scheme-handler/dev.4ndrs.anitrack;' >> "$app/anitrack.desktop"
+fi
 install -Dm644 packaging/icons/anitrack.png "$app/anitrack.png"
 ln -s usr/bin/anitrack "$app/AppRun"
 ln -s anitrack.png "$app/.DirIcon"

@@ -34,6 +34,11 @@ jobs:
       - run: cargo check --locked
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
+      - name: Test browser sign-in offline with a public test vector
+        run: cargo test --locked signin
+        env:
+          ANITRACK_SIGNIN_PUBLIC_KEY: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+      - run: cargo test --locked --features signin-trial
       - name: Check the offline demo in a private X display
         run: |
           cargo build --locked --features demo
@@ -52,4 +57,9 @@ jobs:
           persist-credentials: false
       - run: cargo clippy --locked --all-targets
       - run: cargo test --locked
+      - name: Test browser sign-in offline with a public test vector
+        run: cargo test --locked signin
+        env:
+          ANITRACK_SIGNIN_PUBLIC_KEY: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+      - run: cargo test --locked --features signin-trial
       - run: cargo check --locked --features demo

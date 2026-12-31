@@ -13,6 +13,7 @@ mod frame;
 mod headless;
 mod library;
 mod progress;
+mod signin;
 mod storage;
 mod sync;
 mod window;
@@ -47,9 +48,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{VERSION}");
         return Ok(());
     }
+    #[cfg(feature = "signin-trial")]
+    if cfg!(feature = "signin-trial") {
+        return signin::run_trial();
+    }
+    // URI activations without a waiting desktop must not start a worker.
+    // Leave ordinary launcher flags (including macOS defaults) alone.
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg.as_encoded_bytes().contains(&b':'))
+    {
+        #[cfg(target_os = "linux")]
+        if std::env::args_os().len() == 2
+            && signin::configured().is_some()
+            && let Some(arg) = std::env::args_os()
+                .nth(1)
+                .and_then(|a| a.into_string().ok())
+        {
+            signin::forward(&arg);
+        }
+        return Ok(());
+    }
     frame::init()?;
     let (ui, desktop) = create_app()?;
-    ui.run()?;
+    if let Some(pin) = signin::configured() {
+        signin::run(&ui, desktop.clone(), pin)?;
+    } else {
+        ui.run()?;
+    }
     window::save_pending(&ui, &desktop.pending_size);
     Ok(())
 }

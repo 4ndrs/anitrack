@@ -187,6 +187,7 @@ impl Session {
     pub fn switch_profile(&mut self, app: &App, index: i32) {
         if app.get_panel() != "account"
             || app.get_switching()
+            || !app.get_signin_stage().is_empty()
             || app.get_busy()
             || app.get_editing_id() != 0
             || self.sending != 0
@@ -265,6 +266,12 @@ impl Session {
 
     fn load_library(&mut self, windows: &Windows, snapshot: AppResult<Snapshot>) {
         let app = &windows.main();
+        if app.get_signin_enabled()
+            && app.get_signin_stage() != "saving"
+            && !snapshot.as_ref().is_ok_and(|s| s.owner == self.owner)
+        {
+            app.invoke_cancel_signin();
+        }
         match snapshot {
             Ok(snapshot) => {
                 if self.owner != snapshot.owner
@@ -320,6 +327,7 @@ impl Session {
         if app.get_panel() != "account"
             || app.get_busy()
             || app.get_switching()
+            || !app.get_signin_stage().is_empty()
             || app.get_editing_id() != 0
             || self.sending > 0
             || (action == LocalAction::Remove && !app.get_has_profile())
@@ -391,8 +399,31 @@ impl Session {
         self.end_management(app);
     }
 
+    pub fn signin_owner(&self) -> Option<i64> {
+        self.owner
+    }
+
+    pub fn confirm_signin(&mut self, app: &App, job: Job) -> bool {
+        if app.get_panel() != "account"
+            || app.get_signin_stage() != "confirm"
+            || app.get_busy()
+            || app.get_editing_id() != 0
+            || self.sending > 0
+            || !matches!(&job, Job::ConfirmSignin(_, owner, _, _) if *owner == self.owner)
+            || !self.send(app, job)
+        {
+            return false;
+        }
+        app.set_signin_stage("saving".into());
+        self.connecting = true;
+        app.set_busy(true);
+        self.permissions(app);
+        true
+    }
+
     pub fn connect(&mut self, app: &App) {
         if app.get_panel() != "account"
+            || !app.get_signin_stage().is_empty()
             || app.get_busy()
             || app.get_editing_id() != 0
             || self.sending > 0
@@ -428,6 +459,7 @@ impl Session {
 
     pub fn sync(&self, app: &App) {
         if app.get_busy()
+            || !app.get_signin_stage().is_empty()
             || app.get_editing_id() != 0
             || self.sending > 0
             || app.get_needs_reconnect()
@@ -513,6 +545,12 @@ impl Session {
                 }
             },
             Event::Connected(result) => {
+                let browser = app.get_signin_stage() == "saving";
+                if browser {
+                    let switching = app.get_switching();
+                    app.invoke_cancel_signin();
+                    app.set_switching(switching);
+                }
                 self.connecting = false;
                 app.set_busy(false);
                 match result {
@@ -520,6 +558,7 @@ impl Session {
                         app.set_needs_reconnect(false);
                         self.account(windows, Some(profile));
                         app.set_switching(false);
+                        app.set_manual_signin(false);
                         app.set_full(false);
                         app.set_client_id(Default::default());
                         if app.get_first_sync() || !app.get_has_profile() {
@@ -532,6 +571,8 @@ impl Session {
                     Err(error) => {
                         // Rejecting a new token does not invalidate the current account.
                         let message = match error.downcast_ref::<Failure>() {
+                            Some(failure @ Failure::DiscoveryIncomplete) => failure.to_string(),
+                            _ if browser => "Couldn’t save this sign-in. Check the active profile and credential store, then retry.".to_owned(),
                             Some(Failure::Unauthorized) => "AniList rejected this token. Authorize again and paste the new token.".to_owned(),
                             Some(failure) => failure.to_string(),
                             None => "Could not connect. Check the token and credential store.".to_owned(),
@@ -733,6 +774,10 @@ impl Session {
     }
 
     fn dismiss(&mut self, app: &App) {
+        if (app.get_signin_enabled() || app.get_signin_trial()) && app.get_panel() == "account" {
+            app.invoke_cancel_signin();
+            app.invoke_reset_signin();
+        }
         if app.get_panel() == "catalog" && app.get_searching() {
             self.search_ticket += 1;
             app.set_searching(false);
@@ -1227,6 +1272,27 @@ mod tests {
         search.invoke_preview(42);
         assert!(search.get_selected().listed && !search.get_selected().local);
         find
+    }
+
+    #[test]
+    fn browser_signin_requires_a_restart_after_failed_credential_discovery() {
+        let (ui, desktop, _jobs) = session();
+        let app = ui.global::<App>();
+        app.invoke_open("account".into(), 0);
+        app.set_signin_stage("saving".into());
+        // A fresh in-memory database has no discovery result. Confirmation
+        // must stop before accessing the OS credential store.
+        assert_eq!(storage::legacy_slot().unwrap(), None);
+        let error = crate::sync::sample_signin(Profile {
+            name: Some("Summer Letters".into()),
+            ..profile(8)
+        })
+        .confirm(Some(7), || true)
+        .err()
+        .unwrap();
+        desktop.receive(Event::Connected(Err(error)));
+        assert!(app.get_error().contains("restart AniTrack"));
+        assert_eq!(desktop.signin_owner(), Some(7));
     }
 
     #[test]

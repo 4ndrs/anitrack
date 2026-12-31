@@ -9,6 +9,7 @@ use tokio::time::{Instant, sleep_until};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
+    DiscoveryIncomplete,
     Unauthorized,
     WrongAccount,
     Timeout,
@@ -21,6 +22,7 @@ pub enum Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::DiscoveryIncomplete => "Couldn’t check saved logins at startup. Unlock your credential store and restart AniTrack.",
             Self::Unauthorized => "AniList access expired or was revoked.",
             Self::Timeout => "AniList timed out. Try again later.",
             Self::Offline => "Couldn’t reach AniList. Check your connection.",
@@ -123,10 +125,11 @@ fn slot_name(user: i64, legacy: Option<i64>) -> String {
 }
 
 fn credentials(user: i64) -> AppResult<keyring::Entry> {
-    Ok(keyring::Entry::new(
-        "anitrack",
-        &slot_name(user, storage::legacy_slot()?),
-    )?)
+    credentials_in_slot(user, storage::legacy_slot()?)
+}
+
+fn credentials_in_slot(user: i64, legacy: Option<i64>) -> AppResult<keyring::Entry> {
+    Ok(keyring::Entry::new("anitrack", &slot_name(user, legacy))?)
 }
 
 pub fn discover_login() -> AppResult<()> {
@@ -230,6 +233,10 @@ async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
             json!({"query":"query { Viewer { id name avatar { medium } } }"}),
         )
         .await?;
+    parse_viewer(&response)
+}
+
+fn parse_viewer(response: &Value) -> AppResult<Owner> {
     if response["data"].get("Viewer").is_some_and(Value::is_null) {
         return Err(Failure::Unauthorized.into());
     }
@@ -238,6 +245,270 @@ async fn viewer(api: &mut Api<'_>) -> AppResult<Owner> {
         return Err("AniList returned incomplete account information".into());
     }
     Ok(owner)
+}
+
+// Keep the credential out of the display model. Only a successful Viewer
+// response from the fixed AniList endpoint can construct this one-use value.
+pub struct VerifiedSignin {
+    profile: Profile,
+    token: String,
+    reconnect: Option<i64>,
+}
+
+#[cfg(test)]
+pub fn sample_signin(profile: Profile) -> VerifiedSignin {
+    VerifiedSignin {
+        profile,
+        token: String::new(),
+        reconnect: None,
+    }
+}
+
+const VERIFY_ERROR: &str = "Couldn’t verify your AniList account. Start sign-in again.";
+
+pub async fn verify_signin(
+    token: String,
+    reconnect: Option<i64>,
+) -> Result<VerifiedSignin, &'static str> {
+    if token.trim().is_empty() {
+        return Err(VERIFY_ERROR);
+    }
+    let mut response = Client::builder()
+        .https_only(true)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| VERIFY_ERROR)?
+        .post(API)
+        .bearer_auth(&token)
+        .json(&json!({"query":"query { Viewer { id name avatar { medium } } }"}))
+        .send()
+        .await
+        .map_err(|_| VERIFY_ERROR)?;
+    if !response.status().is_success() {
+        return Err(VERIFY_ERROR);
+    }
+    const MAX_VIEWER_BYTES: usize = 64 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| VERIFY_ERROR)? {
+        if chunk.len() > MAX_VIEWER_BYTES - bytes.len() {
+            return Err(VERIFY_ERROR);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = serde_json::from_slice(&bytes).map_err(|_| VERIFY_ERROR)?;
+    signin_candidate(token, &body, reconnect)
+}
+
+fn signin_candidate(
+    token: String,
+    body: &Value,
+    reconnect: Option<i64>,
+) -> Result<VerifiedSignin, &'static str> {
+    if !body["errors"].is_null() && !body["errors"].as_array().is_some_and(Vec::is_empty) {
+        return Err(VERIFY_ERROR);
+    }
+    let owner = parse_viewer(body).map_err(|_| VERIFY_ERROR)?;
+    if reconnect.is_some_and(|id| id != owner.id) {
+        return Err("That’s a different account. Try again with the original profile.");
+    }
+    Ok(VerifiedSignin {
+        profile: Profile {
+            name: Some(owner.name),
+            id: Some(owner.id),
+            avatar_url: owner.avatar.and_then(|a| a.medium),
+        },
+        token,
+        reconnect,
+    })
+}
+
+impl VerifiedSignin {
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
+    pub fn confirm(
+        self,
+        expected: Option<i64>,
+        current: impl Fn() -> bool,
+    ) -> AppResult<(Profile, storage::Snapshot)> {
+        self.confirm_with(expected, current, |id| {
+            // Startup resolves the legacy slot. Retrying discovery here could
+            // change the active library before the confirmation transaction.
+            let legacy = storage::legacy_slot()?.ok_or(Failure::DiscoveryIncomplete)?;
+            credentials_in_slot(id, Some(legacy))
+        })
+    }
+
+    fn confirm_with<K: std::borrow::Borrow<keyring::Entry>>(
+        self,
+        expected: Option<i64>,
+        current: impl Fn() -> bool,
+        credential: impl FnOnce(i64) -> AppResult<K>,
+    ) -> AppResult<(Profile, storage::Snapshot)> {
+        if !current() || self.reconnect.is_some_and(|id| expected != Some(id)) {
+            return Err("Sign-in changed".into());
+        }
+        let id = self.profile.id.ok_or("Missing viewer")?;
+        let name = self.profile.name.as_deref().ok_or("Missing name")?;
+        let account = Account {
+            token: self.token,
+            user_id: Some(id),
+            username: Some(name.into()),
+            avatar_url: self.profile.avatar_url.clone(),
+        };
+        let key = credential(id)?;
+        let snapshot = commit_login(
+            key.borrow(),
+            &serde_json::to_string(&account)?,
+            current,
+            |write| storage::confirm_profile(expected, id, name, write),
+        )?;
+        Ok((self.profile, snapshot))
+    }
+}
+
+// SQLite can reject COMMIT after the credential write. Read the prior value
+// only once the profile check and snapshot succeed, inside the transaction.
+// Keyring has no compare-and-swap. A crash, a locked store, or a concurrent
+// change between the recovery read and write can still prevent restoration.
+fn commit_login<T>(
+    key: &keyring::Entry,
+    secret: &str,
+    current: impl Fn() -> bool,
+    commit: impl FnOnce(&mut dyn FnMut() -> AppResult<()>) -> AppResult<T>,
+) -> AppResult<T> {
+    let mut written = None;
+    let result = commit(&mut || {
+        if !current() {
+            return Err("Sign-in ended".into());
+        }
+        let prior = match key.get_password() {
+            Ok(raw) => Some(raw),
+            Err(keyring::Error::NoEntry) => None,
+            Err(_) => return Err("Could not read credentials".into()),
+        };
+        // Unlocking the store can outlast the attempt.
+        if !current() {
+            return Err("Sign-in ended".into());
+        }
+        if prior.as_deref() != Some(secret) {
+            key.set_password(secret)
+                .map_err(|_| "Could not save credentials")?;
+            written = Some(prior);
+            if !current() {
+                return Err("Sign-in ended".into());
+            }
+        }
+        Ok(())
+    });
+    if result.is_err()
+        && let Some(prior) = written
+    {
+        if !key.get_password().is_ok_and(|value| value == secret) {
+            return Err("Could not verify credentials after rollback".into());
+        }
+        match prior {
+            Some(raw) => key.set_password(&raw),
+            None => key.delete_credential(),
+        }
+        .map_err(|_| "Could not restore credentials after rollback")?;
+    }
+    result
+}
+
+#[test]
+fn browser_signin_cancellation_skips_locked_credentials_and_rechecks_after_prompts() {
+    use keyring::{Entry, Error, mock::MockCredential};
+    let login = Entry::new_with_credential(Box::new(MockCredential::default()));
+    login.set_password("prior").unwrap();
+    login
+        .get_credential()
+        .downcast_ref::<MockCredential>()
+        .unwrap()
+        .set_error(Error::Invalid("test".into(), "unavailable".into()));
+    assert!(commit_login(&login, "replacement", || false, |write| write()).is_err());
+    // The failed read is still pending. A real failure must abort the write.
+    assert!(commit_login(&login, "replacement", || true, |write| write()).is_err());
+    for allowed_checks in [1, 2] {
+        let checks = std::cell::Cell::new(0);
+        let current = || {
+            checks.set(checks.get() + 1);
+            checks.get() <= allowed_checks
+        };
+        assert!(commit_login(&login, "replacement", current, |write| write()).is_err());
+        assert!(login.get_password().unwrap() == "prior");
+    }
+}
+
+#[test]
+fn browser_signin_failed_commit_reverts_only_its_own_credential() {
+    for (before, intervening) in [(None, false), (Some("prior"), false), (Some("prior"), true)] {
+        let login =
+            keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        if let Some(value) = before {
+            login.set_password(value).unwrap();
+        }
+        let result: AppResult<()> = commit_login(
+            &login,
+            "replacement",
+            || true,
+            |write| {
+                write()?;
+                assert!(login.get_password().unwrap() == "replacement");
+                if intervening {
+                    login.set_password("later").unwrap();
+                }
+                Err("SQLite commit failed".into())
+            },
+        );
+        assert!(result.is_err());
+        if intervening {
+            assert!(login.get_password().unwrap() == "later");
+        } else if let Some(value) = before {
+            assert!(login.get_password().unwrap() == value);
+        } else {
+            assert!(matches!(login.get_password(), Err(keyring::Error::NoEntry)));
+        }
+    }
+}
+
+#[test]
+fn browser_signin_restores_the_confirmed_viewer_from_their_credential_slot() {
+    let login =
+        keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+    let body = json!({"data":{"Viewer":{"id":7,"name":"First"}}});
+    let candidate = signin_candidate("synthetic".into(), &body, None).unwrap();
+    let (profile, snapshot) = candidate
+        .confirm_with(
+            None,
+            || true,
+            |id| {
+                assert_eq!(id, 7);
+                Ok(&login)
+            },
+        )
+        .unwrap();
+    let account = checked_account(7, login.get_password().unwrap()).unwrap();
+    assert_eq!(snapshot.owner, Some(7));
+    assert_eq!(account.user_id, profile.id);
+    assert_eq!(account.username.as_deref(), Some("First"));
+    assert!(account.token == "synthetic");
+}
+
+#[test]
+fn browser_signin_requires_an_unambiguous_viewer_and_matching_reconnect() {
+    let mut body = json!({"data":{"Viewer":{"id":7,"name":"First"}}});
+    let verified = signin_candidate(String::new(), &body, Some(7)).unwrap();
+    assert_eq!(verified.profile().id, Some(7));
+    assert_eq!(verified.profile().name.as_deref(), Some("First"));
+    assert!(signin_candidate(String::new(), &body, Some(8)).is_err());
+    body["errors"] = json!([{"status":401}]);
+    assert!(signin_candidate(String::new(), &body, None).is_err());
+    assert!(signin_candidate(String::new(), &Value::Null, None).is_err());
 }
 
 pub async fn connect(
@@ -268,6 +539,25 @@ pub async fn connect(
         })
     })
     .await
+}
+
+#[cfg(feature = "signin-trial")]
+pub async fn verify_trial(client: &Client, endpoint: &str, token: &str) -> AppResult<Profile> {
+    let response: Value = client
+        .post(endpoint)
+        .bearer_auth(token)
+        .json(&json!({"query":"query { Viewer { id name } }"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let owner = parse_viewer(&response)?;
+    Ok(Profile {
+        id: Some(owner.id),
+        name: Some(owner.name),
+        avatar_url: None,
+    })
 }
 
 async fn verify_and_save<T>(

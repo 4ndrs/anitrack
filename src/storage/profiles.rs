@@ -72,6 +72,30 @@ pub fn connect_profile(
     db.immediate_transaction(|db| connect_on(db, id, name, save))
 }
 
+pub fn confirm_profile(
+    expected: Option<i64>,
+    id: i64,
+    name: &str,
+    save: impl FnOnce() -> AppResult<()>,
+) -> AppResult<Snapshot> {
+    confirm_on(&mut connection()?, expected, id, name, save)
+}
+
+fn confirm_on(
+    db: &mut SqliteConnection,
+    expected: Option<i64>,
+    id: i64,
+    name: &str,
+    save: impl FnOnce() -> AppResult<()>,
+) -> AppResult<Snapshot> {
+    db.immediate_transaction(|db| {
+        if owner_on(db)? != expected {
+            return Err("Profile changed".into());
+        }
+        connect_on(db, id, name, save)
+    })
+}
+
 fn connect_on(
     db: &mut SqliteConnection,
     id: i64,
@@ -256,6 +280,46 @@ mod tests {
         );
         assert_eq!(snapshot_on(db).unwrap().pending.len(), 1);
         assert_eq!(owner_on(db).unwrap(), Some(7));
+    }
+
+    #[test]
+    fn browser_confirmation_checks_the_selected_profile_before_writing_credentials() {
+        use keyring::{Entry, Error, mock::MockCredential};
+        let db = &mut connection().unwrap();
+        adopt_on(db, 7, Some("First")).unwrap();
+        diesel::sql_query("INSERT INTO pending_progress(user_id,id,progress) VALUES (7,1,1)")
+            .execute(db)
+            .unwrap();
+        let login = Entry::new_with_credential(Box::new(MockCredential::default()));
+        login.set_password("original").unwrap();
+        for expected in [None, Some(8), Some(7)] {
+            if expected == Some(7) {
+                login
+                    .get_credential()
+                    .downcast_ref::<MockCredential>()
+                    .unwrap()
+                    .set_error(Error::Invalid("test".into(), "unavailable".into()));
+            }
+            let result = confirm_on(db, expected, 8, "Second", || {
+                login.set_password("replacement")?;
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert!(login.get_password().unwrap() == "original");
+            let snapshot = snapshot_on(db).unwrap();
+            assert_eq!(snapshot.owner, Some(7));
+            assert_eq!(snapshot.pending.len(), 1);
+            assert_eq!(profiles_on(db).unwrap().len(), 1);
+        }
+        let snapshot = confirm_on(db, Some(7), 8, "Second", || {
+            login.set_password("replacement")?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(snapshot.owner, Some(8));
+        assert!(snapshot.pending.is_empty());
+        assert_eq!(pending_on(db, 7).unwrap().len(), 1);
+        assert!(login.get_password().unwrap() == "replacement");
     }
 
     #[test]

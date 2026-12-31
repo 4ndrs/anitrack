@@ -258,6 +258,19 @@ impl Desktop {
         ui.window().is_visible().then(|| ui.clone_strong())
     }
 
+    pub fn signin_owner(&self) -> Option<i64> {
+        self.session.borrow().signin_owner()
+    }
+
+    pub fn confirm_signin(&self, job: Job) -> bool {
+        let queued = self
+            .session
+            .borrow_mut()
+            .confirm_signin(&self.windows.main(), job);
+        self.update();
+        queued
+    }
+
     pub fn receive(self: &Rc<Self>, event: Event) {
         if let Event::WindowSize(saved) = event {
             window::remember(&self.windows.library, saved, self.pending_size.clone());
