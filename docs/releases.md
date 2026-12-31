@@ -18,7 +18,7 @@ Close the development app first. Both versions use the same
 
 ### Linux
 
-The 0.5.1 AppImage needs SQLite, D-Bus, Fontconfig and the native Wayland
+The 0.6.0 AppImage needs SQLite, D-Bus, Fontconfig and the native Wayland
 or X11 libraries, including xkbcommon. Slint uses winit and the FemtoVG wgpu
 renderer with a software fallback. Vulkan is optional. Login needs a running
 Secret Service provider. Use a recent distribution with a compatible glibc.
@@ -38,8 +38,10 @@ Download the DMG for your Mac from [Releases](https://github.com/4ndrs/anitrack/
 Choose `arm64` for Apple silicon or `x86_64` for Intel. Quit AniTrack, open
 the DMG and drag AniTrack into Applications. Eject the image before launching.
 
-Version 0.5.1 and the raw Actions builds use ad hoc signatures. Keep quarantine
-enabled. If macOS blocks the app, stop and check the download or
+Starting with 0.6.0, release DMGs and their apps are signed with Developer ID
+and notarized by Apple. Version 0.5.1 and raw Actions builds use ad hoc
+signatures. Keep quarantine enabled. If macOS blocks the app, stop and
+check the download or
 [build from source](../README.md#build-from-source).
 
 ## Package locally
@@ -175,7 +177,7 @@ GitHub's automatic source snapshots omit the vendored dependencies.
 
 Extract the tarball and run `cargo build --frozen --release` in its root
 with Rust 1.96 or later and the native development libraries installed.
-The 0.5.1 archive includes Rust and Slint sources, assets, the lockfile,
+The 0.6.0 archive includes Rust and Slint sources, assets, the lockfile,
 a local Cargo source configuration and packaging scripts. Recreating the
 installers also requires the platform tools described above. Packaging tools may need network access.
 

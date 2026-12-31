@@ -24,8 +24,11 @@ brew update
 brew upgrade --cask 4ndrs/apps/anitrack
 ```
 
-Version 0.5.1 is ad hoc signed. Keep quarantine enabled and stop if macOS
-blocks the launch. You can also [install the DMG](docs/releases.md#macos) or
+Starting with 0.6.0, the cask installs a Developer ID–signed, notarized app.
+On your first launch after upgrading, macOS may ask for permission to
+read your saved AniList login from Keychain.
+
+You can also [install the DMG](docs/releases.md#macos) or
 [build with Homebrew](#homebrew-formula-on-macos).
 
 ### Linux
@@ -43,7 +46,7 @@ Run these commands in the download folder, adjusting the filename to
 match your release.
 
 ```sh
-file=AniTrack-0.5.1-x86_64.AppImage
+file=AniTrack-0.6.0-x86_64.AppImage
 grep -F "  $file" SHA256SUMS | sha256sum --check - &&
   install -Dm755 "$file" "$HOME/.local/bin/anitrack" &&
   "$HOME/.local/bin/anitrack"
@@ -72,13 +75,13 @@ Add this line to `/etc/portage/package.accept_keywords`, or to a file
 inside it if it’s a directory.
 
 ```text
-=media-video/anitrack-0.5.1::4ndrs ~amd64
+=media-video/anitrack-0.6.0::4ndrs ~amd64
 ```
 
 Install the release as root.
 
 ```sh
-emerge --ask =media-video/anitrack-0.5.1::4ndrs
+emerge --ask =media-video/anitrack-0.6.0::4ndrs
 ```
 
 To update, quit AniTrack, run `emaint sync -r 4ndrs`, change the keyword entry
@@ -119,14 +122,14 @@ brew upgrade --formula --build-from-source 4ndrs/apps/anitrack
 
 ### Release archive on Linux
 
-Download `AniTrack-0.5.1-source.tar.gz` and `SHA256SUMS` from the
+Download `AniTrack-0.6.0-source.tar.gz` and `SHA256SUMS` from the
 [latest release](https://github.com/4ndrs/anitrack/releases/latest).
 Use this archive for offline builds. GitHub’s automatic **Source code**
 downloads omit the Rust dependencies.
 In your download folder, adjust the version below to match the release.
 
 ```sh
-name=AniTrack-0.5.1-source
+name=AniTrack-0.6.0-source
 grep -F "  $name.tar.gz" SHA256SUMS | sha256sum --check - &&
   tar -xzf "$name.tar.gz" &&
   cd "$name" &&
