@@ -1,15 +1,15 @@
 fn main() {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
-    println!("cargo:rerun-if-env-changed=ANITRACK_SIGNIN_PUBLIC_KEY");
-    if let Some(key) = std::env::var_os("ANITRACK_SIGNIN_PUBLIC_KEY") {
-        assert!(
-            key.to_str()
-                .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
-                .is_some_and(|b| b.len() == 32),
-            "ANITRACK_SIGNIN_PUBLIC_KEY must encode 32 bytes as unpadded base64url"
-        );
-    }
+    // Keep source builds and packaged clients on the same trusted reply key.
+    let key = include_str!("src/signin/production.pub").trim();
+    assert!(
+        URL_SAFE_NO_PAD
+            .decode(key)
+            .is_ok_and(|bytes| bytes.len() == 32),
+        "The sign-in public key must encode 32 bytes as unpadded base64url"
+    );
+    println!("cargo:rustc-env=ANITRACK_SIGNIN_PUBLIC_KEY={key}");
     #[cfg(target_os = "macos")]
     {
         println!("cargo:rerun-if-changed=src/signin/wake.m");

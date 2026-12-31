@@ -75,7 +75,7 @@ never listens for HTTP requests, stores credentials or syncs a library.
 The trial trusts the signing key supplied by the local server. It cannot
 establish production trust, AniList’s protection against code substitution
 or how a hosted service would log callbacks. Live browser sign-in remains
-disabled.
+disabled in trial builds.
 
 ## Optional integration check
 

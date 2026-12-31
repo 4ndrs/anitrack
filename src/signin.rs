@@ -28,21 +28,22 @@ pub fn configured() -> Option<[u8; 32]> {
         return None;
     }
     URL_SAFE_NO_PAD
-        .decode(option_env!("ANITRACK_SIGNIN_PUBLIC_KEY")?)
+        .decode(env!("ANITRACK_SIGNIN_PUBLIC_KEY"))
         .ok()?
         .try_into()
         .ok()
 }
 
 #[test]
-fn only_pinned_desktop_builds_enable_browser_signin() {
-    let configured_pin = configured().map(|pin| URL_SAFE_NO_PAD.encode(pin));
-    let expected = if cfg!(feature = "demo") {
-        None
-    } else {
-        option_env!("ANITRACK_SIGNIN_PUBLIC_KEY")
-    };
-    assert_eq!(configured_pin.as_deref(), expected);
+fn standard_builds_enable_hosted_signin_and_demos_stay_offline() {
+    let expected =
+        (!cfg!(feature = "demo")).then_some(include_str!("signin/production.pub").trim());
+    assert_eq!(
+        configured()
+            .map(|pin| URL_SAFE_NO_PAD.encode(pin))
+            .as_deref(),
+        expected
+    );
 }
 
 enum Candidate {

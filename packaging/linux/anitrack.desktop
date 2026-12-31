@@ -2,7 +2,8 @@
 Type=Application
 Name=AniTrack
 Comment=Track your AniList anime library offline
-Exec=anitrack
+Exec=anitrack %u
+MimeType=x-scheme-handler/dev.4ndrs.anitrack;
 Icon=anitrack
 Terminal=false
 Categories=AudioVideo;Video;
