@@ -159,12 +159,39 @@ the encrypted response and choose **Paste sign-in response** in the app.
 
 ![Trial showing six digits to compare and the Paste sign-in response button](docs/previews/browser-sign-in.png)
 
-[Hosted browser sign-in](docs/browser-sign-in.md) is disabled in standard
-builds. Use the manual setup below to connect your account.
-
 ## Connect to AniList
 
-1. Open **Account** and select **Open AniList developer settings**.
+Already signed in? Keep your saved login. If your version only shows a
+client ID and token form, follow the [manual setup](#manual-setup).
+
+Open **Account** and select **Sign in with AniList**. Choose **Continue**
+and **Open AniList** in your browser. Approve access if AniList asks.
+
+![Account offering browser sign-in and manual setup](docs/previews/browser-account.png)
+
+Check that the six digits match in both windows. If they match, check
+the box in your browser and choose **Open AniTrack**. Otherwise, cancel.
+Only approve a sign-in you started yourself.
+
+![AniTrack waiting for the matching number with paste and cancel controls](docs/previews/browser-waiting.png)
+
+If your browser can’t open AniTrack, choose **Copy sign-in response** and
+then **Paste sign-in response** in the waiting app. This also works with a
+standalone AppImage or a build from source. If the response expires,
+cancel and start again.
+
+Check the username in AniTrack before choosing **Confirm account**.
+Close **Account** and select **Sync list** to import your library.
+
+![AniTrack asking you to confirm the AniList account before saving the login](docs/previews/browser-confirm.png)
+
+The [sign-in service](docs/browser-sign-in.md) briefly handles your token
+to encrypt it for AniTrack. Your library syncs directly with AniList.
+
+### Manual setup
+
+1. Choose **Use a client ID and token instead** if shown, then select
+   **Open AniList developer settings**.
 2. Create an application on AniList. Set its redirect URL to
    `https://anilist.co/api/v2/oauth/pin`.
 3. In AniTrack, enter the numeric client ID and select
@@ -184,10 +211,10 @@ episodes while disconnected.
 
 ![Account panel with the Reconnect to AniList button and an expired access message](docs/previews/reconnect.png)
 
-Enter your existing client ID and select **Authorize in browser**.
-Sign in to the same AniList account, paste the new token and select
-**Reconnect**. Close **Account** and select **Sync list** to retry
-pending edits. Cancelling leaves your edits on this computer.
+Sign in with the same AniList account and confirm the username. For
+manual setup, enter your existing client ID, select **Authorize in browser**,
+paste the new token and select **Reconnect**. Close **Account** and select
+**Sync list** to retry pending edits. Cancelling leaves them on this computer.
 
 ![Reconnect form with an empty client ID field, token field and Cancel button](docs/previews/renew.png)
 
@@ -209,7 +236,7 @@ select **Connect an account** instead. A new profile starts empty until
 you select **Sync list**. Signing in to an existing account reopens its
 saved library. Cancelling leaves the current profile in place.
 
-![Add account with empty client ID and token fields](docs/previews/connect.png)
+![Adding a profile with browser sign-in or manual setup](docs/previews/connect.png)
 
 When you upgrade, AniTrack keeps your cached library and saved login.
 If they belong to different accounts, you’ll find them in separate

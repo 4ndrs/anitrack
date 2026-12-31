@@ -35,11 +35,9 @@ plutil -insert CFBundleShortVersionString -string "$version" "$plist"
 plutil -insert CFBundleVersion -string "$version" "$plist"
 plutil -insert LSApplicationCategoryType -string public.app-category.entertainment "$plist"
 plutil -insert NSHighResolutionCapable -bool YES "$plist"
-if [[ -n ${ANITRACK_SIGNIN_PUBLIC_KEY:-} ]]; then
-    plutil -insert CFBundleURLTypes -json \
-        '[{"CFBundleURLName":"dev.4ndrs.anitrack","CFBundleURLSchemes":["dev.4ndrs.anitrack"]}]' "$plist"
-    test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist")" = dev.4ndrs.anitrack
-fi
+plutil -insert CFBundleURLTypes -json \
+    '[{"CFBundleTypeRole":"Viewer","CFBundleURLName":"dev.4ndrs.anitrack","CFBundleURLSchemes":["dev.4ndrs.anitrack"]}]' "$plist"
+test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$plist")" = dev.4ndrs.anitrack
 plutil -lint "$plist"
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = dev.4ndrs.anitrack
 lipo "$bin" -verify_arch "$(uname -m)"

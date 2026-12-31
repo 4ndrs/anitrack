@@ -1682,12 +1682,17 @@ fn expired_access_allows_reconnecting_or_canceling() {
     assert!(app.app().get_can_edit());
     assert!(!app.app().get_can_add() && !app.app().get_can_sync());
     app.app().set_has_profile(true);
+    app.app().set_signin_enabled(true);
     app.click(ACCOUNT);
     app.settle();
     app.capture("reconnect");
     app.click(SWITCH_ACCOUNT);
     app.settle();
     assert!(app.app().get_switching());
+    app.key(Key::Tab);
+    app.key(Key::Return);
+    app.settle();
+    assert!(app.app().get_manual_signin());
     app.capture("renew");
     app.type_text("123");
     app.key(Key::Escape);
@@ -1701,6 +1706,10 @@ fn expired_access_allows_reconnecting_or_canceling() {
     app.settle();
     assert_eq!(app.app().get_panel(), "account");
     assert!(app.app().get_switching());
+    app.key(Key::Tab);
+    app.key(Key::Return);
+    app.settle();
+    assert!(app.app().get_manual_signin());
     app.app().set_token("test-only".into());
     app.app().invoke_connect_account();
     assert!(matches!(jobs.try_recv(), Ok(Job::Connect(_))));
@@ -1735,7 +1744,6 @@ fn account_privacy_is_available_before_and_after_connecting() {
     app.click(COMPLETED);
     app.click(ACCOUNT);
     app.settle();
-    app.capture("authorize");
     app.resize(PhysicalSize::new(480, 480));
     app.key(Key::Tab); // Authorize in browser
     app.key(Key::Tab); // Access token
@@ -1790,7 +1798,7 @@ fn account_options_and_cancellation() {
     app.click(SWITCH_ACCOUNT);
     app.settle();
     assert!(app.app().get_switching());
-    app.capture("connect");
+    app.capture("manual-add");
     app.type_text("invalid-+.");
     assert!(app.app().get_client_id().is_empty());
     app.key(Key::Return);
@@ -1988,7 +1996,7 @@ fn date_picker_fits_the_minimum_window_and_supports_the_keyboard() {
     assert_eq!(draft.get_draft_finish(), "2025-09-28");
 }
 
-#[cfg(feature = "signin-trial")]
+#[cfg(any(not(feature = "demo"), feature = "signin-trial"))]
 #[test]
 fn browser_signin_needs_confirmation_and_close_cancels_the_attempt() {
     let (mut app, _) = OffscreenApp::starting();
@@ -2000,9 +2008,15 @@ fn browser_signin_needs_confirmation_and_close_cancels_the_attempt() {
     })));
     app.desktop.receive(Event::AccountRestored(None));
     let state = app.app();
-    state.set_demo(true);
-    state.set_signin_trial(true);
-    state.set_version("AniTrack · Sign-in trial".into());
+    state.invoke_select_tab(crate::tab_index("COMPLETED"));
+    if cfg!(feature = "signin-trial") {
+        state.set_demo(true);
+        state.set_signin_trial(true);
+        state.set_version("AniTrack · Sign-in trial".into());
+    } else {
+        state.set_signin_enabled(crate::signin::configured().is_some());
+        assert!(state.get_signin_enabled());
+    }
     state.invoke_open("account".into(), 0);
     app.settle();
     app.capture("browser-start");
@@ -2014,6 +2028,7 @@ fn browser_signin_needs_confirmation_and_close_cancels_the_attempt() {
     app.resize(PhysicalSize::new(480, 480));
     app.settle();
     app.capture("browser-narrow");
+    app.resize(DESKTOP);
     app.app().set_signin_stage("confirm".into());
     app.app().set_candidate_name("Evening Post".into());
     app.settle();
@@ -2047,6 +2062,7 @@ fn enabled_browser_signin_keeps_the_manual_form_available() {
     app.key(Key::Return);
     app.settle();
     assert!(app.app().get_manual_signin());
+    app.capture("authorize");
     app.type_text("123");
     assert_eq!(app.app().get_client_id(), "123");
     app.app().set_token("test-only".into());
@@ -2065,5 +2081,6 @@ fn enabled_browser_signin_keeps_the_manual_form_available() {
     app.settle();
     assert!(app.app().get_switching());
     assert!(!app.app().get_manual_signin());
+    app.capture("connect");
     assert!(jobs.try_recv().is_err());
 }
