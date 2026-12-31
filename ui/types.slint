@@ -36,6 +36,11 @@ export global App {
     in-out property <[ProfileRow]> other-profiles;
     in-out property <bool> has-profile;
     in-out property <bool> first-sync;
+    in-out property <bool> show-train;
+    in-out property <bool> occluded;
+    out property <string> status-text: self.message + (self.sync-count == "" ? "" : "  " + self.sync-count);
+    in-out property <string> sync-count;
+    in-out property <float> sync-fraction;
     in-out property <int> title-count;
     callback switch-profile(int);
     callback remove-profile();
@@ -43,7 +48,7 @@ export global App {
     out property <bool> library-ready: self.library-state == LibraryState.ready;
     out property <string> empty-title: self.library-state == LibraryState.failed
         ? "Could not read your saved list"
-        : self.library-ready && self.rows.length == 0 ? "Nothing here yet" : "";
+        : self.library-ready && !self.show-train && self.rows.length == 0 ? "Nothing here yet" : "";
     out property <string> empty-hint: self.library-state == LibraryState.failed
         ? "Check local storage, then reopen AniTrack."
         : self.empty-title == "" || self.restoring-account ? ""

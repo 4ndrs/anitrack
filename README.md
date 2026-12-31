@@ -207,6 +207,12 @@ profiles. Edits stay with the account that made them.
 
 ## Sync and offline edits
 
+During your first sync, a train crosses the screen while AniTrack loads
+your list. The progress bar shows how many titles AniTrack has checked,
+then switches to covers. You can change tabs while you wait.
+
+![The night train and progress bar while AniTrack loads details for 100 of 250 titles](docs/previews/first-sync.png)
+
 Select **Sync list** to pull in changes from AniList. Refreshes are manual.
 If a sync fails, you can still browse your last saved list.
 
