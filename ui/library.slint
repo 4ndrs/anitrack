@@ -107,13 +107,15 @@ component StatusTab inherits Press {
     in property <int> index;
     in property <bool> show-placeholder;
     label: App.tabs[index];
+    inset-focus: true;
+    border-radius: 4px;
     // Reserve room for four digits before the local counts arrive.
-    width: counter.x + max(26px, counter.preferred-width);
+    width: counter.x + max(21px, counter.preferred-width + 5px);
     height: 59px;
     enabled: App.panel == "";
     clicked => { App.select-tab(root.index); }
     title := Text {
-        x: 0px;
+        x: 5px;
         height: 57px;
         y: 0px;
         vertical-alignment: center;
@@ -123,7 +125,7 @@ component StatusTab inherits Press {
         color: App.tab == root.index ? #3db4f2 : root.hovered ? #b5c5d5 : #71869b;
     }
     counter := Text {
-        x: title.preferred-width + 7px;
+        x: title.x + title.preferred-width + 7px;
         font-size: 11px;
         font-weight: 700;
         color: #71869b;
@@ -204,9 +206,54 @@ component RoundButton inherits Press {
     }
 }
 
+enum CardAction { none, details, edit, decrease, increase }
+struct CardFocus { id: int, action: CardAction }
+
 component Card inherits Rectangle {
     in property <Anime> entry;
     in property <length> poster-height;
+    in property <length> pinned-height;
+    in property <length> visible-top;
+    in property <length> visible-bottom;
+    callback release-focus();
+
+    private property <length> focus-margin: pinned-height + 3px;
+    private property <length> top: visible-top + pinned-height - self.y;
+    private property <length> bottom: visible-bottom - self.y;
+    private property <bool> card-visible: bottom > 0px && top < self.height;
+    private property <bool> edit-visible: top < pencil.y + pencil.height && bottom > pencil.y;
+    private property <bool> step-visible: top < minus.y + minus.height && bottom > minus.y;
+    changed card-visible => { if !card-visible && details.retains-focus { root.release-focus(); } }
+    changed edit-visible => { if !edit-visible && pencil.retains-focus { root.release-focus(); } }
+    changed step-visible => {
+        if !step-visible && (minus.retains-focus || plus.retains-focus) { root.release-focus(); }
+    }
+
+    // When scrolling recycles a card, follow the title to its new slot
+    // only if the same control is still in view.
+    in-out property <CardFocus> restore;
+    private property <int> entry-id: entry.id;
+    private property <int> previous-id;
+    init => { previous-id = entry-id; }
+    changed entry-id => {
+        let action = details.retains-focus ? CardAction.details : pencil.retains-focus ? CardAction.edit
+            : minus.retains-focus ? CardAction.decrease : plus.retains-focus ? CardAction.increase : CardAction.none;
+        if action != CardAction.none {
+            root.release-focus();
+            restore = { id: previous-id, action: action };
+        }
+        previous-id = entry-id;
+    }
+    changed restore => {
+        if restore.id == entry.id {
+            if restore.action == CardAction.details && card-visible && details.enabled { details.focus(); }
+            if restore.action == CardAction.edit && edit-visible && pencil.enabled { pencil.focus(); }
+            if restore.action == CardAction.decrease && step-visible && minus.enabled { minus.focus(); }
+            if restore.action == CardAction.increase && step-visible && plus.enabled { plus.focus(); }
+            restore = { id: 0, action: CardAction.none };
+        }
+    }
+
     private property <bool> active: App.panel == "";
     private property <bool> editable: active && App.can-edit && !App.busy;
     private property <bool> stepping: editable && App.editing-id != entry.id;
@@ -266,12 +313,14 @@ component Card inherits Rectangle {
         text: root.entry.title;
     }
     details := Press {
+        focus-top-margin: root.focus-margin;
         label: "View details for " + root.entry.title;
         enabled: root.active && App.can-view-details;
         clicked => { App.open("details", root.entry.id); }
     }
     Rectangle {
         pencil := RoundButton {
+            focus-top-margin: root.focus-margin;
             fade: root.action-opacity;
             x: 10px;
             y: 10px;
@@ -292,23 +341,34 @@ component Card inherits Rectangle {
                 commands: "M15 5l4 4M4 20l5-1L21 7a2.8 2.8 0 0 0-4-4L5 15z";
             }
         }
+        // Keep Tab near the clicked buttons without scrolling the whole card into view.
+        actions := FocusScope {
+            y: minus.y;
+            height: minus.height;
+            focus-on-tab-navigation: false;
+            focus-on-click: false;
+        }
         minus := RoundButton {
+            focus-top-margin: root.focus-margin;
             fade: root.action-opacity;
             x: parent.width / 2 - 42px;
             y: root.poster-height - 70px;
             label: "Decrease episode progress for " + root.entry.title;
             tint: root.entry.accent;
             enabled: root.stepping && root.entry.progress > 0;
+            focus-on-click => { actions.focus(); }
             clicked => { App.step(root.entry.id, -1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "−"; }
         }
         plus := RoundButton {
+            focus-top-margin: root.focus-margin;
             fade: root.action-opacity;
             x: parent.width / 2 + 6px;
             y: root.poster-height - 70px;
             label: "Increase episode progress for " + root.entry.title;
             tint: root.entry.accent;
             enabled: root.stepping && (root.entry.total <= 0 || root.entry.progress < root.entry.total);
+            focus-on-click => { actions.focus(); }
             clicked => { App.step(root.entry.id, 1); }
             Text { font-size: 24px; font-weight: 600; color: #0b1622; text: "+"; }
         }
@@ -339,6 +399,7 @@ export component Library inherits Rectangle {
 
     // Keep one spare row on either side while scrolling. Indexing the model
     // here also bounds cover decoding to the cards near the viewport.
+    private property <CardFocus> restore;
     private property <length> scrolled: -list.offset - grid-top;
     private property <int> first-row: max(0, floor(scrolled / stride) - 1);
     private property <int> end-row: max(0, ceil((scrolled + list.height) / stride) + 1);
@@ -479,11 +540,16 @@ export component Library inherits Rectangle {
             y: root.card-y(root.first + i);
             width: root.cell;
             poster-height: root.poster;
+            pinned-height: tabs.height;
+            visible-top: -list.offset;
+            visible-bottom: -list.offset + list.height;
+            restore <=> root.restore;
+            release-focus => { list.focus(); }
             entry: App.rows[root.first + i];
         }
         // Keep the tabs in the same scroll surface so wheel and swipe still
         // move the list when the pointer is over the pinned row.
-        Tabs {
+        tabs := Tabs {
             show-placeholders: root.show-placeholders || App.show-train;
             x: root.inset;
             y: max(root.tabs-top, -list.offset);
