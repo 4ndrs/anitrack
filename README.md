@@ -316,10 +316,13 @@ select **Sync list** to import it.
 
 ## Track episodes
 
-Hover over a cover or press **Tab** to reach its controls. Select **+**
-to mark an episode as watched or **−** to correct the count.
+Hover over a cover and click **+** to mark an episode as watched or **−**
+to correct the count. A click changes the count once.
 
-![Episode controls and edit pencil on a cover](docs/previews/progress.png)
+With the keyboard, use **Tab** or **Shift+Tab** to move the blue outline
+to **+** or **−**. Press **Enter** or **Space** for each episode.
+
+![Keyboard focus on the decrease button on the first Completed cover](docs/previews/progress.png)
 
 | What you do | What changes |
 | --- | --- |

@@ -37,6 +37,7 @@ export component AppWindow inherits Window {
     }
 
     keys := FocusScope {
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.modifiers.control && (event.text == "w" || event.text == "q")) {
                 root.close();
@@ -114,6 +115,7 @@ export component PanelWindow inherits Window {
     }
 
     keys := FocusScope {
+        focus-on-tab-navigation: false;
         key-pressed(event) => {
             if event.modifiers.control && event.text == "q" {
                 root.quit();

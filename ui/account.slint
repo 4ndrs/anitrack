@@ -149,8 +149,9 @@ component Connect inherits Rectangle {
         enabled: root.online;
         clicked => { App.developer-settings(); }
     }
-    TextInput {
+    redirect := TextInput {
         y: intro.y + intro.height + 71px;
+        height: self.preferred-height;
         width: parent.width;
         color: #7acfff;
         font-size: 14px;
@@ -160,6 +161,13 @@ component Connect inherits Rectangle {
         accessible-label: "PIN redirect URL";
         text: "https://anilist.co/api/v2/oauth/pin";
         enabled: root.active;
+    }
+    if root.active && redirect.has-focus: Rectangle {
+        y: redirect.y - 5px;
+        height: redirect.height + 10px;
+        border-width: 2px;
+        border-color: #3db4f2;
+        border-radius: 5px;
     }
     id := NumericField {
         x: 0px;

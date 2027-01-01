@@ -10,19 +10,33 @@ export component Eyebrow inherits Text {
 export component Press inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> label;
+    // Tabs and adjacent results have no room for an outside ring.
+    in property <bool> inset-focus;
+    in property <length> focus-top-margin;
     out property <bool> hovered: pointer.has-hover;
-    out property <bool> focused: keys.has-focus && keys.keyboard;
+    out property <bool> focused: root.enabled && keys.has-focus;
+    // Slint keeps the target while its window is inactive.
+    out property <bool> retains-focus;
 
     callback clicked();
+    callback focus-on-click();
+    focus-on-click => { keys.focus(); }
     accessible-role: button;
     accessible-label: self.label;
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     forward-focus: keys;
     keys := FocusScope {
-        private property <bool> keyboard;
-        focus-gained(reason) => { self.keyboard = reason == FocusReason.tab-navigation; }
+        // Slint reveals this rectangle when tabbing. Leave room for pinned
+        // controls above the button without extending the pointer target.
+        y: -root.focus-top-margin;
+        height: parent.height + root.focus-top-margin;
+        focus-on-click: false;
         enabled: root.enabled;
+        focus-gained(reason) => { root.retains-focus = true; }
+        focus-lost(reason) => {
+            if reason != FocusReason.window-activation { root.retains-focus = false; }
+        }
         key-pressed(event) => {
             if root.enabled && (event.text == Key.Space || event.text == Key.Return) {
                 root.clicked();
@@ -36,17 +50,16 @@ export component Press inherits Rectangle {
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
             if root.enabled {
-                keys.focus();
-                keys.keyboard = false;
+                root.focus-on-click();
                 root.clicked();
             }
         }
     }
     if root.focused: Rectangle {
-        x: -3px;
-        y: -3px;
-        width: parent.width + 6px;
-        height: parent.height + 6px;
+        x: root.inset-focus ? 0px : -3px;
+        y: root.inset-focus ? 5px : -3px;
+        width: parent.width - 2 * self.x;
+        height: parent.height - 2 * self.y;
         border-width: 2px;
         border-color: #68caff;
         border-radius: parent.border-radius + 2px;

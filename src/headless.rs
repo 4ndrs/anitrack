@@ -26,6 +26,7 @@ const SEARCH: (f32, f32) = (140., 343.);
 const CLEAR_SEARCH: (f32, f32) = (326., 343.);
 const COVER: (f32, f32) = (135., 521.);
 const EDIT: (f32, f32) = (75., 437.);
+const DECREMENT: (f32, f32) = (111., 607.);
 const INCREMENT: (f32, f32) = (159., 607.);
 const SCROLL_AREA: (f32, f32) = (740., 650.);
 const SCROLLBAR_END: (f32, f32) = (
@@ -55,7 +56,6 @@ const SAVE: (f32, f32) = (684., 603.);
 const DELETE: (f32, f32) = (55., 602.);
 const CATALOG_FIRST_RESULT: (f32, f32) = (116., 202.);
 const CATALOG_ADD: (f32, f32) = (850., 446.);
-const KEEP_EDITING: (f32, f32) = (225., 174.);
 const CONFIRM_ACTION: (f32, f32) = (399., 174.);
 
 struct OffscreenPlatform {
@@ -160,6 +160,20 @@ impl OffscreenApp {
         };
         app.resize(DESKTOP);
         app
+    }
+
+    fn first_entry(&self) -> crate::Anime {
+        self.app()
+            .get_rows()
+            .row_data(0)
+            .expect("first library entry")
+    }
+
+    fn focus_first_decrement(&self) {
+        self.shortcut("f");
+        self.key(Key::Tab); // Details
+        self.key(Key::Tab); // Edit
+        self.key(Key::Tab); // Decrease
     }
 
     fn app(&self) -> App<'_> {
@@ -316,6 +330,13 @@ trait WindowInput {
             .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         self.input_window()
             .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn reactivate(&self) {
+        for active in [false, true] {
+            self.input_window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(active));
+        }
     }
 
     fn shortcut(&self, key: &str) {
@@ -704,6 +725,22 @@ fn library_notices_keep_the_tabs_and_cards_in_place() {
 }
 
 #[test]
+fn status_tab_focus_outline_is_visible_inside_the_strip() {
+    let mut app = OffscreenApp::new();
+    app.click(COMPLETED);
+    app.settle();
+    let above_label = app.region(53..128, 192..209);
+    app.key(Key::Backtab);
+    app.settle();
+    assert_eq!(app.app().get_tab(), 1);
+    // Watching is focused at the left edge. Its label and the selected
+    // tab's underline are both outside this slice above the label.
+    assert!(above_label != app.region(53..128, 192..209));
+    app.key(Key::Return);
+    assert_eq!(app.app().get_tab(), 0);
+}
+
+#[test]
 fn pinned_tabs_keep_library_scroll_depth() {
     let mut app = OffscreenApp::new();
     // Both Watching and Completed have multiple rows at this width.
@@ -750,6 +787,8 @@ fn pinned_tabs_carry_the_clamped_depth_back_to_the_longer_list() {
     app.settle();
     // At the end of Completed, the search field is still visible below the tabs.
     let search = |app: &OffscreenApp| app.region(48..348, 135..240);
+    app.click(WATCHING); // Compare the same focused tab before and after scrolling.
+    app.settle();
     let watching_top = app.region(48..440, 72..400);
     app.scroll(SCROLL_AREA, -2000.);
     app.settle();
@@ -959,6 +998,132 @@ fn library_card_controls_accept_keyboard_and_first_pointer_clicks() {
 }
 
 #[test]
+fn clicking_episode_controls_does_not_leave_a_keyboard_action() {
+    let mut app = OffscreenApp::new();
+    let original = app.first_entry();
+    app.focus_first_decrement();
+    app.click(DECREMENT);
+    app.key(Key::Space);
+    app.settle();
+    assert_eq!(app.first_entry().progress, original.progress - 1);
+
+    app.click(INCREMENT);
+    app.reactivate();
+    app.key(Key::Return);
+    app.settle();
+    let updated = app.first_entry();
+    assert_eq!(updated.id, original.id);
+    assert_eq!(updated.progress, original.progress);
+    assert!(app.app().get_panel().is_empty());
+}
+
+#[test]
+fn keyboard_episode_focus_stays_visible_and_repeatable_after_switching_windows() {
+    let mut app = OffscreenApp::new();
+    let original = app.first_entry();
+    app.focus_first_decrement();
+    app.settle();
+    let focused = app.region(88..135, 582..632);
+    app.reactivate();
+    app.settle();
+    assert!(
+        focused == app.region(88..135, 582..632),
+        "the decrease button lost its focus indicator"
+    );
+    app.key(Key::Return);
+    app.key(Key::Space);
+    app.settle();
+    assert_eq!(app.first_entry().progress, original.progress - 2);
+    app.key(Key::Tab);
+    app.settle();
+    assert!(
+        focused != app.region(88..135, 582..632),
+        "the ring should move to increase"
+    );
+    app.key(Key::Return);
+    app.settle();
+    assert_eq!(app.first_entry().progress, original.progress - 1);
+    app.key(Key::Backtab);
+    app.key(Key::Space);
+    app.settle();
+    assert_eq!(app.first_entry().progress, original.progress - 2);
+}
+
+#[test]
+fn scrolling_past_a_focused_episode_button_cannot_update_an_unseen_entry() {
+    let mut app = OffscreenApp::new();
+    let progress = |app: &OffscreenApp| {
+        app.app()
+            .get_rows()
+            .iter()
+            .map(|row| (row.id, row.progress))
+            .collect::<Vec<_>>()
+    };
+    let before = progress(&app);
+    for (width, active) in [(900, true), (520, true), (520, false)] {
+        app.resize(PhysicalSize::new(width, 480));
+        app.focus_first_decrement();
+        app.settle();
+        if !active {
+            app.input_window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        }
+        app.scroll((350., 380.), -2000.);
+        app.settle();
+        if !active {
+            app.input_window()
+                .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        }
+        app.key(Key::Return);
+        app.settle();
+        assert_eq!(progress(&app), before, "width {width}, active {active}");
+    }
+}
+
+#[test]
+fn tab_follows_the_same_title_when_the_grid_recycles_cards() {
+    let mut app = OffscreenApp::new();
+    app.resize(PhysicalSize::new(520, 480));
+    // Three titles per row. Every Watching entry has all four controls.
+    app.shortcut("f");
+    for _ in 0..9 {
+        for _ in 0..4 {
+            app.key(Key::Tab);
+        }
+        app.settle();
+    }
+    app.key(Key::Tab);
+    app.settle();
+    app.key(Key::Return);
+    app.settle();
+    assert_eq!(app.app().get_panel(), "details");
+    assert_eq!(
+        app.app().get_selected().id,
+        app.app().get_rows().row_data(9).unwrap().id
+    );
+}
+
+#[test]
+fn reverse_tab_reveals_episode_buttons_below_the_pinned_tabs() {
+    let mut app = OffscreenApp::new();
+    app.resize(PhysicalSize::new(900, 480));
+    app.shortcut("f");
+    // Focus the first card in row two, then step back to row one's last title.
+    for _ in 0..17 {
+        app.key(Key::Tab);
+    }
+    app.settle();
+    app.scroll((700., 380.), -120.);
+    app.settle();
+    app.key(Key::Backtab);
+    app.settle();
+    let increase = app.region(714..817, 132..190);
+    app.key(Key::Backtab);
+    app.settle();
+    assert!(increase != app.region(714..817, 132..190));
+}
+
+#[test]
 fn virtual_grid_requests_visible_rows_and_reaches_the_last_title() {
     let mut app = OffscreenApp::build(|| {
         let mut data = fixtures::library();
@@ -1025,7 +1190,7 @@ fn virtual_grid_requests_visible_rows_and_reaches_the_last_title() {
 fn details_editor_and_destructive_actions() {
     let mut app = OffscreenApp::new();
     app.click(COMPLETED);
-    app.move_to(COVER);
+    app.focus_first_decrement();
     app.settle();
     app.capture("progress");
     let before_details = app.region(820..1240, 100..400);
@@ -1083,7 +1248,9 @@ fn details_editor_and_destructive_actions() {
         discard.global::<App>().get_confirm_accept(),
         "Discard changes"
     );
-    discard.click(KEEP_EDITING);
+    discard.key(Key::Tab); // Discard changes
+    discard.key(Key::Tab); // Wrap to Keep editing
+    discard.key(Key::Return);
     app.settle();
     app.assert_closed(View::Prompt, &discard);
     assert_eq!(draft.get_draft_notes(), sample_note);
@@ -1823,6 +1990,29 @@ fn account_options_and_cancellation() {
 }
 
 #[test]
+fn scrolling_past_a_catalog_result_does_not_leave_it_active() {
+    let mut app = OffscreenApp::new();
+    app.click(FIND);
+    app.settle();
+    let find = app.panel(View::Find);
+    let catalog = find.global::<App>();
+    find.type_text("a");
+    find.key(Key::Return);
+    app.settle();
+    assert!(catalog.get_catalog().row_count() > 7);
+    find.click(CATALOG_FIRST_RESULT);
+    app.settle();
+    assert!(catalog.get_previewing());
+    let first = catalog.get_selected().id;
+    find.key(Key::Tab); // Second result
+    find.key(Key::PageDown);
+    app.settle();
+    find.key(Key::Return);
+    app.settle();
+    assert_eq!(catalog.get_selected().id, first);
+}
+
+#[test]
 fn catalog_paging_and_busy_guards() {
     let mut app = OffscreenApp::new();
     app.click(FIND);
@@ -2063,6 +2253,16 @@ fn enabled_browser_signin_keeps_the_manual_form_available() {
     app.settle();
     assert!(app.app().get_manual_signin());
     app.capture("authorize");
+    // Compare the left margin, away from the blinking caret.
+    let redirect = app.region(22..52, 246..302);
+    app.key(Key::Backtab);
+    app.settle();
+    app.capture("redirect-focus");
+    assert!(
+        redirect != app.region(22..52, 246..302),
+        "the read-only URL needs a focus indicator"
+    );
+    app.key(Key::Tab);
     app.type_text("123");
     assert_eq!(app.app().get_client_id(), "123");
     app.app().set_token("test-only".into());

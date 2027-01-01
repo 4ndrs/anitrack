@@ -4,8 +4,12 @@ import { StatusChoice } from "editor.slint";
 
 component Result inherits Press {
     in property <Anime> entry;
+    in property <bool> in-view;
+    callback release-focus();
+    changed in-view => { if !in-view && self.retains-focus { root.release-focus(); } }
     private property <bool> selected: App.previewing && App.selected.id == entry.id;
     label: entry.title;
+    inset-focus: true;
     enabled: !App.busy && !App.searching;
     height: 86px;
     background: selected ? #1b344c : self.hovered ? #192c40 : transparent;
@@ -275,6 +279,7 @@ export component Catalog inherits Rectangle {
         y: feedback.y + feedback.height;
         height: root.height - self.y;
         results := Rectangle {
+            result-keys := FocusScope { focus-on-click: false; focus-on-tab-navigation: false; }
             x: 0px;
             y: 0px;
             width: root.narrow ? parent.width : parent.width * 0.36;
@@ -282,23 +287,27 @@ export component Catalog inherits Rectangle {
             height: root.narrow ? 102px + (self.paged ? 58px : 0px) : parent.height;
             background: #101b29;
             if results.paged: Pagination { y: results.height - self.height; }
-            if !root.narrow: Page {
+            if !root.narrow: column := Page {
                 y: 0px;
                 height: results.height - (results.paged ? 58px : 0px);
                 extent: App.catalog.length * 86px + 16px;
                 for hit[i] in App.catalog: Result {
                     width: results.width - 16px;
                     y: 8px + i * 86px;
+                    in-view: self.y + column.offset < column.height && self.y + self.height + column.offset > 0px;
+                    release-focus => { column.focus(); }
                     entry: hit;
                 }
             }
-            if root.narrow: Flickable {
+            if root.narrow: strip := Flickable {
                 y: 0px; height: 102px;
                 content-height: self.height;
                 content-width: max(self.width, App.catalog.length * 210px + 16px);
                 for hit[i] in App.catalog: Result {
                     width: 210px;
                     x: 8px + i * 210px;
+                    in-view: self.x + strip.content-x < strip.width && self.x + self.width + strip.content-x > 0px;
+                    release-focus => { result-keys.focus(); }
                     y: 8px;
                     entry: hit;
                 }
