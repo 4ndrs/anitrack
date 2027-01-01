@@ -5,7 +5,7 @@ After your first sync, you can track episodes, rate anime and write notes offlin
 
 [Homebrew](#macos-with-homebrew) · [AppImage](#appimage-on-x86_64) · [Gentoo](#gentoo-overlay) · [Build from source](#build-from-source) · [Connect to AniList](#connect-to-anilist)
 
-![Completed tab showing anime covers and episode counts](docs/previews/library.png)
+![Completed tab showing six anime covers and episode counts, from Sousou no Frieren to Violet Evergarden](docs/previews/library.png)
 
 ## Install and update
 
@@ -306,23 +306,23 @@ Reopening the window restores your search for the current account.
 Choose a status or keep **Planning**, then select **Add to list**.
 The title appears in your library once AniList confirms the addition.
 
-![Find anime window with Planning selected and Add to list available](docs/previews/catalog.png)
+![Koe no Katachi in Find anime with Planning selected and Add to list available](docs/previews/catalog.png)
 
 **View in list** takes you to the matching tab and filters it to that title.
 Close any open side panel first. If you added the title on another device,
 select **Sync list** to import it.
 
-![A completed search result with the View in list button](docs/previews/listed.png)
+![Sousou no Frieren marked Completed with the View in list button](docs/previews/listed.png)
 
 ## Track episodes
 
 Hover over a cover and click **+** to mark an episode as watched or **−**
 to correct the count. A click changes the count once.
 
+![Episode controls over the cover of Sousou no Frieren with 28 of 28 episodes watched](docs/previews/progress.png)
+
 With the keyboard, use **Tab** or **Shift+Tab** to move the blue outline
 to **+** or **−**. Press **Enter** or **Space** for each episode.
-
-![Keyboard focus on the decrease button on the first Completed cover](docs/previews/progress.png)
 
 | What you do | What changes |
 | --- | --- |
@@ -368,7 +368,7 @@ Select **Delete** and confirm **Remove entry** to delete a title from
 AniList. This requires an internet connection. Once AniList confirms,
 AniTrack removes the local copy, including notes and pending edits.
 
-![Confirmation asking whether to remove the selected entry from AniList](docs/previews/delete.png)
+![Confirmation asking whether to remove Sousou no Frieren from AniList](docs/previews/delete.png)
 
 ## Personal data and backups
 
