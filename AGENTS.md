@@ -41,10 +41,19 @@ AniList library and keeps the last synced list and covers available offline.
 - Use the Completed tab for library views. Keep the same window size and
   search term across related steps where practical. Show the relevant
   control or dialog clearly at GitHub reading width.
+- Refresh screenshots whenever useful. Whenever anime appears in the
+  README, show real titles and their matching cover art. Keep fictional
+  anime and placeholder covers in tests and demos only. Review each
+  capture before replacing a preview, especially after a bulk export.
+- The approved Completed examples are Sousou no Frieren, Mob Psycho 100,
+  Bocchi the Rock!, Kimi no Na wa., Ousama Ranking and Violet Evergarden.
+  The walkthrough also uses Koe no Katachi for adding a title and
+  Boku dake ga Inai Machi for completing one. Reuse these examples or
+  other real anime with permission.
 - Capture only the app in an isolated demo session. Use fictional account
   details and sample notes. Keep credentials, account IDs, avatars and
-  private data out of images. Use real library titles and covers only
-  with permission. Never submit changes to a live account for screenshots.
+  private data out of images. Never submit changes to a live account for
+  screenshots.
 - When UI or behavior changes, check the affected README text and images
   together. Update stale examples when possible. In the handoff, suggest
   specific new or replacement shots for any gaps, naming the feature,
